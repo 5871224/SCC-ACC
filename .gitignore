@@ -3,3 +3,21 @@ node_modules/
 outputs/
 work/
 *.zip
+
+# VSCode
+.vscode/
+
+# Logs
+logs/
+*.log
+
+# build
+dist/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# npm
+package-lock.json
+npm-debug.log

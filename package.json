@@ -1,0 +1,23 @@
+{
+  "name": "new-chat",
+  "version": "1.0.0",
+  "description": "",
+  "main": "src/index.js",
+  "scripts": {
+    "parse:sample": "node src/index.js --csv \"C:\\Users\\5871224\\Desktop\\PCMS20260614141947EC02002.csv\"",
+    "download": "node src/index.js --download",
+    "download:import": "node src/index.js --download --import",
+    "package:portable": "node scripts/package-portable.js",
+    "start": "node src/index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "csv-parse": "^6.2.1",
+    "dotenv": "^17.4.2",
+    "mssql": "^12.5.5",
+    "playwright": "^1.60.0"
+  }
+}

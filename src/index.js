@@ -1,0 +1,172 @@
+require("dotenv").config();
+
+const fs = require("fs/promises");
+const path = require("path");
+const { launchPersistentContext } = require("./browser");
+const { parseCtbcCsv } = require("./csv");
+const { connectSql, importTransactionsFromCsv } = require("./db");
+const { downloadCtbcCsv } = require("./ctbc");
+
+function getArg(flag) {
+  const idx = process.argv.indexOf(flag);
+  return idx >= 0 ? process.argv[idx + 1] : undefined;
+}
+
+async function ensureDir(dirPath) {
+  await fs.mkdir(dirPath, { recursive: true });
+}
+
+function buildCtbcJob(env, prefix, label) {
+  const companyId = env[`${prefix}_COMPANY_ID`];
+  const userId = env[`${prefix}_USER_ID`];
+  const password = env[`${prefix}_PASSWORD`];
+  const accountMatch = env[`${prefix}_ACCOUNT_MATCH`] || "";
+  const accountSubject = env[`${prefix}_ACCOUNT_SUBJECT`] || "";
+
+  if (!companyId || !userId || !password || !accountSubject) {
+    return null;
+  }
+
+  return {
+    label,
+    credentials: {
+      companyId,
+      userId,
+      password,
+    },
+    accountMatch,
+    accountSubject,
+  };
+}
+
+function getConfiguredCtbcJobs(env) {
+  return [
+    buildCtbcJob(env, "CTBC", "第一個網銀"),
+    buildCtbcJob(env, "CTBC2", "第二個網銀"),
+  ].filter(Boolean);
+}
+
+async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
+  const downloadedFile = await downloadCtbcCsv({
+    page,
+    credentials: job.credentials,
+    accountMatch: job.accountMatch,
+    dateFrom: process.env.CTBC_DATE_FROM,
+    dateTo: process.env.CTBC_DATE_TO,
+    downloadDir,
+  });
+
+  if (!downloadedFile) {
+    console.log(`${job.label}：無新資料`);
+    return;
+  }
+
+  const transactions = await parseCtbcCsv(downloadedFile);
+  console.log(
+    JSON.stringify(
+      {
+        job: job.label,
+        downloadedFile,
+        rowCount: transactions.length,
+        firstRow: transactions[0] || null,
+      },
+      null,
+      2
+    )
+  );
+
+  if (shouldImport) {
+    const result = await importTransactionsFromCsv(pool, job.accountSubject, transactions);
+    console.log(JSON.stringify({ job: job.label, imported: result }, null, 2));
+  }
+}
+
+async function main() {
+  const csvPath = getArg("--csv");
+  const shouldDownload = process.argv.includes("--download");
+  const shouldImport = process.argv.includes("--import");
+  const downloadDir =
+    process.env.CTBC_DOWNLOAD_DIR || path.resolve(process.cwd(), "work", "downloads");
+  const profileDir =
+    process.env.CTBC_CHROME_PROFILE_DIR || path.resolve(process.cwd(), "work", "chrome-profile");
+
+  await ensureDir(downloadDir);
+  await ensureDir(profileDir);
+
+  if (shouldDownload) {
+    const context = await launchPersistentContext({ profileDir, downloadDir });
+    const existingPages = context.pages();
+    const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
+    const page = blankPage || (await context.newPage());
+    await page.bringToFront();
+
+    for (const candidate of existingPages) {
+      if (candidate !== page && candidate.url() === "about:blank") {
+        await candidate.close().catch(() => {});
+      }
+    }
+
+    const jobs = getConfiguredCtbcJobs(process.env);
+    if (!jobs.length) {
+      throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
+    }
+
+    let pool = null;
+    try {
+      if (shouldImport) {
+        pool = await connectSql();
+      }
+
+      for (const job of jobs) {
+        await runCtbcJob(page, job, downloadDir, shouldImport, pool);
+      }
+    } finally {
+      if (pool) {
+        await pool.close().catch(() => {});
+      }
+    }
+
+    return;
+  }
+
+  if (!csvPath) {
+    console.log("Project skeleton is ready.");
+    console.log(`Download directory: ${downloadDir}`);
+    console.log("Next step: fill .env, then run `npm run download` for the Playwright flow.");
+    return;
+  }
+
+  const transactions = await parseCtbcCsv(csvPath);
+  if (shouldImport) {
+    const pool = await connectSql();
+    try {
+      const result = await importTransactionsFromCsv(
+        pool,
+        process.env.CTBC_ACCOUNT_SUBJECT,
+        transactions
+      );
+      console.log(JSON.stringify({ imported: result }, null, 2));
+    } finally {
+      await pool.close().catch(() => {});
+    }
+    return;
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        file: csvPath,
+        rowCount: transactions.length,
+        firstRow: transactions[0] || null,
+        lastRow: transactions[transactions.length - 1] || null,
+      },
+      null,
+      2
+    )
+  );
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

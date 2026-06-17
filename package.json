@@ -7,6 +7,8 @@
     "parse:sample": "node src/index.js --csv \"C:\\Users\\5871224\\Desktop\\PCMS20260614141947EC02002.csv\"",
     "download": "node src/index.js --download",
     "download:import": "node src/index.js --download --import",
+    "shopline:payment-center-export": "node scripts/shopline_payment_center_export.js",
+    "shopline:payment-center-import": "node scripts/shopline_payment_center_import.js",
     "package:portable": "node scripts/package-portable.js",
     "start": "node src/index.js"
   },
@@ -17,6 +19,7 @@
   "dependencies": {
     "csv-parse": "^6.2.1",
     "dotenv": "^17.4.2",
+    "exceljs": "^4.4.0",
     "mssql": "^12.5.5",
     "playwright": "^1.60.0"
   }

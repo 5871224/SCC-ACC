@@ -16,6 +16,28 @@ async function ensureDir(dirPath) {
   await fs.mkdir(dirPath, { recursive: true });
 }
 
+async function resolveWritableDir(preferredPath, fallbackPath, label) {
+  const resolvedPreferred = path.resolve(preferredPath || fallbackPath);
+
+  try {
+    await ensureDir(resolvedPreferred);
+    return resolvedPreferred;
+  } catch (error) {
+    const canFallback = !preferredPath || path.resolve(preferredPath) !== path.resolve(fallbackPath);
+    if (!canFallback) {
+      throw error;
+    }
+
+    const resolvedFallback = path.resolve(fallbackPath);
+    await ensureDir(resolvedFallback);
+    console.warn(
+      `${label} directory "${resolvedPreferred}" could not be used (${error.code || error.message}); ` +
+        `falling back to "${resolvedFallback}".`
+    );
+    return resolvedFallback;
+  }
+}
+
 function buildCtbcJob(env, prefix, label) {
   const companyId = env[`${prefix}_COMPANY_ID`];
   const userId = env[`${prefix}_USER_ID`];
@@ -85,13 +107,16 @@ async function main() {
   const csvPath = getArg("--csv");
   const shouldDownload = process.argv.includes("--download");
   const shouldImport = process.argv.includes("--import");
-  const downloadDir =
-    process.env.CTBC_DOWNLOAD_DIR || path.resolve(process.cwd(), "work", "downloads");
-  const profileDir =
-    process.env.CTBC_CHROME_PROFILE_DIR || path.resolve(process.cwd(), "work", "chrome-profile");
-
-  await ensureDir(downloadDir);
-  await ensureDir(profileDir);
+  const downloadDir = await resolveWritableDir(
+    process.env.CTBC_DOWNLOAD_DIR,
+    path.resolve(process.cwd(), "work", "downloads"),
+    "Download"
+  );
+  const profileDir = await resolveWritableDir(
+    process.env.CTBC_CHROME_PROFILE_DIR,
+    path.resolve(process.cwd(), "work", "chrome-profile"),
+    "Chrome profile"
+  );
 
   if (shouldDownload) {
     const context = await launchPersistentContext({ profileDir, downloadDir });

@@ -20,6 +20,23 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if not exist "node_modules\dotenv\package.json" (
+  echo Installing Node.js dependencies...
+  echo.
+  if exist "package-lock.json" (
+    call npm ci --no-fund --no-audit
+  ) else (
+    call npm install --no-fund --no-audit
+  )
+  if errorlevel 1 (
+    echo.
+    echo Failed to install dependencies.
+    pause
+    exit /b 1
+  )
+  echo.
+)
+
 echo Running CTBC download and import flow...
 echo.
 node src/index.js --download --import

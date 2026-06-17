@@ -38,6 +38,15 @@ function normalizeDbNumber(value) {
   return Number.isFinite(number) ? number : 0;
 }
 
+function normalizeDbNullableNumber(value) {
+  if (value == null || value === "") {
+    return null;
+  }
+
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 function toSqlDateString(value) {
   if (value == null) {
     return null;
@@ -61,6 +70,181 @@ function toSqlDateString(value) {
   }
 
   return text.replace(/\//g, "-");
+}
+
+function toSqlDateTimeString(value) {
+  if (value == null) {
+    return null;
+  }
+
+  if (value instanceof Date) {
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, "0");
+    const day = String(value.getDate()).padStart(2, "0");
+    const hour = String(value.getHours()).padStart(2, "0");
+    const minute = String(value.getMinutes()).padStart(2, "0");
+    const second = String(value.getSeconds()).padStart(2, "0");
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  }
+
+  const text = String(value).trim();
+  if (!text) {
+    return null;
+  }
+
+  const matched = text.match(
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/
+  );
+  if (!matched) {
+    return text.replace(/\//g, "-");
+  }
+
+  const year = matched[1];
+  const month = String(matched[2]).padStart(2, "0");
+  const day = String(matched[3]).padStart(2, "0");
+  const hour = String(matched[4] || "0").padStart(2, "0");
+  const minute = String(matched[5] || "0").padStart(2, "0");
+  const second = String(matched[6] || "0").padStart(2, "0");
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+}
+
+function quoteSqlIdentifier(name) {
+  return `[${String(name).replace(/]/g, "]]")}]`;
+}
+
+function getShoplineAccountDetailTableConfig(env = process.env) {
+  return {
+    schema: env.SHOPLINE_SQL_TABLE_SCHEMA || "dbo",
+    table: env.SHOPLINE_SQL_TABLE_NAME || "帳戶明細",
+    accountSubject: env.SHOPLINE_ACCOUNT_SUBJECT || "1121-03",
+  };
+}
+
+function formatShoplineTableName(config) {
+  return `${quoteSqlIdentifier(config.schema)}.${quoteSqlIdentifier(config.table)}`;
+}
+
+function computeShoplineAmountSplit(amount, fee) {
+  const amountNumber = Number(amount ?? 0);
+  const feeNumber = Number(fee ?? 0);
+  const netAmount = amountNumber + feeNumber;
+
+  if (!Number.isFinite(netAmount)) {
+    return { debitAmount: 0, creditAmount: 0 };
+  }
+
+  if (netAmount < 0) {
+    return { debitAmount: Math.abs(netAmount), creditAmount: 0 };
+  }
+
+  return { debitAmount: 0, creditAmount: netAmount };
+}
+
+async function getTableIdentityState(pool, schema, table) {
+  const objectName = `${schema}.${table}`.replace(/'/g, "''");
+  const result = await pool.request().query(`
+    SELECT
+      CAST(COLUMNPROPERTY(OBJECT_ID(N'${objectName}'), N'識別碼', 'IsIdentity') AS bit) AS isIdentity,
+      ISNULL((SELECT MAX(識別碼) FROM ${formatShoplineTableName({ schema, table })}), 0) AS maxId
+  `);
+
+  const row = result.recordset[0] || {};
+  return {
+    isIdentity: Boolean(row.isIdentity),
+    maxId: Number(row.maxId || 0),
+  };
+}
+
+async function insertShoplineAccountDetailRows(pool, rows, env = process.env) {
+  if (!rows.length) {
+    return 0;
+  }
+
+  const config = getShoplineAccountDetailTableConfig(env);
+  const tableName = formatShoplineTableName(config);
+  const identityState = await getTableIdentityState(pool, config.schema, config.table);
+  const baseId = identityState.maxId;
+  let insertedCount = 0;
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const { debitAmount, creditAmount } = computeShoplineAmountSplit(row.amount, row.fee);
+    const nextId = identityState.isIdentity ? null : baseId + index + 1;
+    const columns = [];
+    const values = [];
+    const request = pool.request();
+
+    if (!identityState.isIdentity) {
+      columns.push("識別碼");
+      values.push("@rowId");
+      request.input("rowId", sql.BigInt, nextId);
+    }
+
+    columns.push("帳戶科目");
+    values.push("@accountSubject");
+    request.input("accountSubject", sql.NVarChar(20), normalizeDbText(config.accountSubject));
+
+    columns.push("日期");
+    values.push("CONVERT(datetime2(0), NULLIF(@entryDate, ''), 120)");
+    request.input("entryDate", sql.NVarChar(19), toSqlDateTimeString(row.transactionTime));
+
+    columns.push("摘要");
+    values.push("@summary");
+    request.input("summary", sql.NVarChar(100), normalizeDbText(row.paymentTag));
+
+    columns.push("支出");
+    values.push("@debitAmount");
+    request.input("debitAmount", sql.Decimal(18, 2), normalizeDbNullableNumber(debitAmount));
+
+    columns.push("存入");
+    values.push("@creditAmount");
+    request.input("creditAmount", sql.Decimal(18, 2), normalizeDbNullableNumber(creditAmount));
+
+    columns.push("餘額");
+    values.push("NULL");
+
+    columns.push("備註");
+    values.push("@remark");
+    request.input("remark", sql.NVarChar(100), normalizeDbText(row.transactionStatus));
+
+    columns.push("轉出入帳號");
+    values.push("NULL");
+
+    columns.push("註記");
+    values.push("NULL");
+
+    columns.push("傳票單號");
+    values.push("NULL");
+
+    columns.push("訂單編號");
+    values.push("@orderNumber");
+    request.input("orderNumber", sql.NVarChar(255), normalizeDbText(row.orderNumber));
+
+    columns.push("建立時間");
+    values.push("CONVERT(datetime2(0), SYSDATETIME())");
+
+    const result = await request.query(`
+      IF NOT EXISTS (
+        SELECT 1
+        FROM ${tableName}
+        WHERE 帳戶科目 = @accountSubject
+          AND 日期 = CONVERT(datetime2(0), NULLIF(@entryDate, ''), 120)
+          AND ISNULL(摘要, N'') = ISNULL(@summary, N'')
+          AND ISNULL(備註, N'') = ISNULL(@remark, N'')
+          AND ISNULL(訂單編號, N'') = ISNULL(@orderNumber, N'')
+          AND ISNULL(支出, 0) = @debitAmount
+          AND ISNULL(存入, 0) = @creditAmount
+      )
+      BEGIN
+        INSERT INTO ${tableName} (${columns.map(quoteSqlIdentifier).join(", ")})
+        VALUES (${values.join(", ")})
+      END
+    `);
+
+    insertedCount += result.rowsAffected.reduce((sum, value) => sum + value, 0);
+  }
+
+  return insertedCount;
 }
 
 async function fetchRecentAccountRows(pool, accountSubject, limit = 3) {

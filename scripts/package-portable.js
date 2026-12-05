@@ -18,7 +18,7 @@ const filesToCopy = [
   "package-lock.json",
   "中信網銀.bat",
   "已結算餘額明細.bat",
-  "run_shopline_payment_center_export.bat",
+  "已結算餘額明細-不寫資料庫.bat",
 ];
 
 const dirsToCopy = ["src", "node_modules"];
@@ -58,7 +58,7 @@ const readme = `# SCC-ACC 免安裝版
 3. 雙擊要執行的批次檔：
    - \`中信網銀.bat\`：下載中信存款明細並匯入 SQL
    - \`已結算餘額明細.bat\`：下載 SHOPLINE 已結算餘額明細並匯入 SQL
-   - \`run_shopline_payment_center_export.bat\`：只下載 SHOPLINE 報表
+   - \`已結算餘額明細-不寫資料庫.bat\`：只下載 SHOPLINE 報表
 
 ## 執行時產生的檔案
 - \`work\\downloads\`：下載的中信 CSV

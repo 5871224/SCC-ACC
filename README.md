@@ -7,7 +7,7 @@
 
 - `中信網銀.bat`：登入中信 e-Cash，下載存款明細 CSV 並匯入 SQL
 - `已結算餘額明細.bat`：下載 SHOPLINE 已結算餘額收支明細並匯入 SQL
-- `run_shopline_payment_center_export.bat`：只下載 SHOPLINE 報表
+- `已結算餘額明細-不寫資料庫.bat`：只下載 SHOPLINE 報表
 
 第一次使用前，把 `.env.example` 複製成 `.env` 並填入帳密與 SQL 設定。
 

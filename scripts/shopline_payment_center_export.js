@@ -250,6 +250,65 @@ async function waitForShoplineLogin(page, timeoutMs = 300000) {
   throw new Error("Timed out waiting for SHOPLINE login in the dedicated browser profile.");
 }
 
+function isOnPaymentCenter(currentUrl, paymentCenterUrl) {
+  try {
+    const current = new URL(currentUrl);
+    const target = new URL(paymentCenterUrl);
+    return current.host === target.host && current.pathname.startsWith(target.pathname);
+  } catch {
+    return false;
+  }
+}
+
+// SHOPLINE often lands on another admin page (e.g. /overview/online) instead of the payment
+// center, especially on the first visit of the day while it re-checks the login. Keep
+// returning to the payment center until its iframe shows up and the page stays there.
+async function openPaymentCenter(page, paymentCenterUrl, maxAttempts = 4) {
+  const iframeSelector = 'iframe[title="Shopline Payment Center"]';
+  const onPaymentCenter = () => isOnPaymentCenter(page.url(), paymentCenterUrl);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (!onPaymentCenter()) {
+      if (attempt === 1) {
+        console.log(`Opening SHOPLINE payment center: ${paymentCenterUrl}`);
+      } else {
+        console.log(
+          `SHOPLINE went to ${page.url()} instead of the payment center; ` +
+            `opening it again (attempt ${attempt}/${maxAttempts})...`
+        );
+      }
+      await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
+    }
+
+    await waitForShoplineLogin(page);
+    if (!onPaymentCenter()) {
+      continue; // e.g. login finished on the overview page
+    }
+
+    // Wait for the payment center iframe, or for SHOPLINE to redirect away first.
+    const outcome = await Promise.race(
+      [
+        page.waitForSelector(iframeSelector, { timeout: 30000 }).then(() => "ready"),
+        page
+          .waitForURL((url) => !isOnPaymentCenter(url.href, paymentCenterUrl), { timeout: 30000 })
+          .then(() => "redirected"),
+      ].map((waiter) => waiter.catch(() => "timeout"))
+    );
+
+    if (outcome === "ready") {
+      // The redirect can also come right after the page renders; make sure we stayed.
+      await sleep(1500);
+      if (onPaymentCenter() && (await page.locator(iframeSelector).count()) > 0) {
+        return;
+      }
+    }
+  }
+
+  throw new Error(
+    `Could not stay on the SHOPLINE payment center after ${maxAttempts} attempts (last page: ${page.url()}).`
+  );
+}
+
 async function clickFirstVisible(locator, label, options = {}) {
   const count = await locator.count();
   if (!count) {
@@ -511,8 +570,7 @@ async function main() {
       }
     }
 
-    await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
-    await waitForShoplineLogin(page);
+    await openPaymentCenter(page, paymentCenterUrl);
     const frame = await getPaymentFrame(page);
     const scope = await chooseInteractionScope(page, frame);
 

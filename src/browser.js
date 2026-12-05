@@ -94,6 +94,8 @@ const PROFILE_ROOT_TRIM_DIRS = [
   "GrShaderCache",
   "GraphiteDawnCache",
   "ShaderCache",
+  "BrowserMetrics", // usage-statistics scratch files
+  "BrowserMetrics-spare.pma",
 ];
 const PROFILE_SUBDIR_TRIM_DIRS = [
   "Cache",
@@ -102,6 +104,7 @@ const PROFILE_SUBDIR_TRIM_DIRS = [
   "DawnGraphiteCache",
   "DawnWebGPUCache",
   path.join("Service Worker", "CacheStorage"),
+  "Extensions", // auto-installed extensions (e.g. Adobe Acrobat); unused with --disable-extensions
 ];
 
 async function trimProfile(profileDir) {
@@ -151,6 +154,9 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
       "--disable-component-update",
       // Also skip the optimization-guide models (~40 MB, re-fetched after every trim).
       "--disable-features=OptimizationHints,OptimizationGuideModelDownloading",
+      // No extensions: neither site needs one, and auto-installed ones (Adobe Acrobat, ~20 MB)
+      // only add size and run scripts on every page.
+      "--disable-extensions",
       "--start-maximized",
       "--new-window",
       "about:blank",

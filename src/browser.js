@@ -1,3 +1,4 @@
+const fsp = require("fs/promises");
 const path = require("path");
 const { spawn } = require("child_process");
 const { chromium } = require("playwright");
@@ -26,39 +27,78 @@ async function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForCdp(port, timeoutMs = 15000) {
+// Chrome/Edge write "<profile>/DevToolsActivePort" (port on line 1, browser websocket path
+// on line 2) when started with --remote-debugging-port. The websocket path is unique per
+// browser instance, so it tells us which browser on that port belongs to this profile.
+async function readDevToolsActivePort(profileDir) {
+  try {
+    const text = await fsp.readFile(path.join(profileDir, "DevToolsActivePort"), "utf8");
+    const [portLine, wsPath] = text.split(/\r?\n/);
+    const port = Number(portLine);
+    return port && wsPath ? { port, wsPath: wsPath.trim() } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Returns the websocket URL of the browser running this profile, or null. A different
+// browser listening on the same port (e.g. the CTBC one) does not match and is ignored.
+async function getOwnBrowserEndpoint(profileDir) {
+  const active = await readDevToolsActivePort(profileDir);
+  if (!active) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${active.port}/json/version`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const data = await response.json();
+    const wsUrl = data.webSocketDebuggerUrl || "";
+    return wsUrl.endsWith(active.wsPath) ? wsUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForOwnBrowser(profileDir, cdpPort, timeoutMs = 15000) {
   const startedAt = Date.now();
-  const endpoint = `http://127.0.0.1:${port}/json/version`;
 
   while (Date.now() - startedAt < timeoutMs) {
-    try {
-      const response = await fetch(endpoint);
-      if (response.ok) {
-        const data = await response.json();
-        if (data.webSocketDebuggerUrl) {
-          return data.webSocketDebuggerUrl;
-        }
-      }
-    } catch {
-      // Keep polling until Chrome exposes CDP.
+    const wsUrl = await getOwnBrowserEndpoint(profileDir);
+    if (wsUrl) {
+      return wsUrl;
     }
-
     await sleep(300);
   }
 
-  throw new Error(`Chrome CDP endpoint did not become ready on port ${port}.`);
+  const portHint = cdpPort
+    ? `Port ${cdpPort} may be in use by another program; clear the port setting in .env to pick a free port automatically, or close that program.`
+    : "Close any browser window still using this profile and try again.";
+  throw new Error(`The automation browser for "${profileDir}" did not become ready. ${portHint}`);
 }
 
-async function launchPersistentContext({ profileDir, downloadDir }) {
+// cdpPort 0 (the default) lets the browser pick a free port, so CTBC and SHOPLINE never collide.
+async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 }) {
   const chromePath = getChromePath();
   if (!chromePath) {
     throw new Error("Neither Google Chrome nor Microsoft Edge was found. Set CTBC_CHROME_PATH in .env.");
   }
 
-  const cdpPort = Number(process.env.CTBC_CHROME_CDP_PORT || 9222);
   const resolvedProfileDir = path.resolve(profileDir);
   const resolvedDownloadDir = path.resolve(downloadDir);
 
+  // Reuse this profile's browser if it is still open from an earlier run; otherwise clear a
+  // stale DevToolsActivePort so we only accept the one the new browser writes.
+  const runningEndpoint = await getOwnBrowserEndpoint(resolvedProfileDir);
+  if (!runningEndpoint) {
+    await fsp.rm(path.join(resolvedProfileDir, "DevToolsActivePort"), { force: true });
+  }
+
+  // When the profile is already open, this just opens a new blank window in that browser.
   spawn(
     chromePath,
     [
@@ -75,7 +115,7 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
     }
   ).unref();
 
-  const wsEndpoint = await waitForCdp(cdpPort);
+  const wsEndpoint = runningEndpoint || (await waitForOwnBrowser(resolvedProfileDir, cdpPort));
   const browser = await chromium.connectOverCDP(wsEndpoint);
   const defaultContext = browser.contexts()[0];
 

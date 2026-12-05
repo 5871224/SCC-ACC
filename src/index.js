@@ -125,7 +125,11 @@ async function main() {
       : path.resolve(process.cwd(), "work", "traces");
 
   if (shouldDownload) {
-    const context = await launchPersistentContext({ profileDir, downloadDir });
+    const context = await launchPersistentContext({
+      profileDir,
+      downloadDir,
+      cdpPort: Number(process.env.CTBC_CHROME_CDP_PORT || 0),
+    });
     const existingPages = context.pages();
     const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
     const page = blankPage || (await context.newPage());

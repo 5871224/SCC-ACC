@@ -402,8 +402,22 @@ async function waitForSearchResult(page, timeoutMs = 10000) {
 }
 
 async function runSearch(page) {
-  logStep("Running CTBC search...");
-  await page.locator("#searchButton").click();
+  // The search submits a form, and click() waits for that navigation to finish.
+  // CTBC can be slow to answer, so allow longer than Playwright's 30s default.
+  const searchTimeoutMs = Number(process.env.CTBC_SEARCH_TIMEOUT_MS || 90000);
+  logStep(`Running CTBC search (waiting up to ${searchTimeoutMs / 1000}s for the bank to respond)...`);
+  try {
+    await page.locator("#searchButton").click({ timeout: searchTimeoutMs });
+  } catch (error) {
+    if (error && error.name === "TimeoutError") {
+      throw new Error(
+        `CTBC did not respond to the search within ${searchTimeoutMs / 1000}s ` +
+          "(the query request was sent but no page came back). Try again later, " +
+          "or raise CTBC_SEARCH_TIMEOUT_MS in .env."
+      );
+    }
+    throw error;
+  }
   await page.waitForLoadState("domcontentloaded");
 
   if (await isErrCacheMiss(page)) {

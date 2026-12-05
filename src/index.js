@@ -118,7 +118,11 @@ async function main() {
     path.resolve(process.cwd(), "work", "chrome-profile"),
     "Chrome profile"
   );
-  const traceDir = path.resolve(process.cwd(), "work", "traces");
+  // Set CTBC_TRACE=false in .env to turn off failure screenshots/traces.
+  const traceDir =
+    String(process.env.CTBC_TRACE || "true").toLowerCase() === "false"
+      ? null
+      : path.resolve(process.cwd(), "work", "traces");
 
   if (shouldDownload) {
     const context = await launchPersistentContext({ profileDir, downloadDir });

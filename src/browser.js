@@ -64,7 +64,7 @@ async function getOwnBrowserEndpoint(profileDir) {
   }
 }
 
-async function waitForOwnBrowser(profileDir, cdpPort, timeoutMs = 15000) {
+async function waitForOwnBrowser(profileDir, timeoutMs = 15000) {
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < timeoutMs) {
@@ -75,10 +75,10 @@ async function waitForOwnBrowser(profileDir, cdpPort, timeoutMs = 15000) {
     await sleep(300);
   }
 
-  const portHint = cdpPort
-    ? `Port ${cdpPort} may be in use by another program; clear the port setting in .env to pick a free port automatically, or close that program.`
-    : "Close any browser window still using this profile and try again.";
-  throw new Error(`The automation browser for "${profileDir}" did not become ready. ${portHint}`);
+  throw new Error(
+    `The automation browser for "${profileDir}" did not become ready. ` +
+      "Close every window of the automation browser (the one this program opened) and try again."
+  );
 }
 
 // Folders Chrome fills with downloaded components and caches. None of them hold logins
@@ -136,8 +136,10 @@ async function trimProfile(profileDir) {
   }
 }
 
-// cdpPort 0 (the default) lets the browser pick a free port, so CTBC and SHOPLINE never collide.
-async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 }) {
+// The browser always picks a free port itself (--remote-debugging-port=0): CTBC and SHOPLINE
+// never collide, and Chrome only writes DevToolsActivePort, which we rely on to find our
+// browser, when the port is chosen this way (Chrome 158 skips it for a fixed port).
+async function launchPersistentContext({ profileDir, downloadDir }) {
   const chromePath = getChromePath();
   if (!chromePath) {
     throw new Error("Neither Google Chrome nor Microsoft Edge was found. Set CTBC_CHROME_PATH in .env.");
@@ -160,7 +162,7 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
     chromePath,
     [
       `--user-data-dir=${resolvedProfileDir}`,
-      `--remote-debugging-port=${cdpPort}`,
+      "--remote-debugging-port=0",
       // Stop Chrome downloading components such as its ~4 GB on-device AI model into the
       // profile. Playwright adds the same flag when it launches browsers itself.
       "--disable-component-update",
@@ -180,7 +182,7 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
     }
   ).unref();
 
-  const wsEndpoint = runningEndpoint || (await waitForOwnBrowser(resolvedProfileDir, cdpPort));
+  const wsEndpoint = runningEndpoint || (await waitForOwnBrowser(resolvedProfileDir));
   const browser = await chromium.connectOverCDP(wsEndpoint);
   const defaultContext = browser.contexts()[0];
 

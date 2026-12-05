@@ -161,7 +161,6 @@ async function main() {
     const context = await launchPersistentContext({
       profileDir,
       downloadDir,
-      cdpPort: Number(process.env.CTBC_CHROME_CDP_PORT || 0),
     });
     let pool = null;
     try {

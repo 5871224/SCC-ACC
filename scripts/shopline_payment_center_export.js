@@ -394,7 +394,6 @@ async function main() {
   const context = await launchPersistentContext({
     profileDir,
     downloadDir,
-    cdpPort: Number(process.env.SHOPLINE_CHROME_CDP_PORT || 0),
   });
   try {
     const existingPages = context.pages();

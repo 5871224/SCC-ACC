@@ -23,7 +23,6 @@ This script is separate from the CTBC flow and must not share the same entrypoin
 - `SHOPLINE_PAYMENT_CENTER_URL`
 - `SHOPLINE_CHROME_PROFILE_DIR`
 - `SHOPLINE_DOWNLOAD_DIR`
-- `SHOPLINE_CHROME_CDP_PORT`
 
 Optional:
 

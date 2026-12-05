@@ -81,6 +81,46 @@ async function waitForOwnBrowser(profileDir, cdpPort, timeoutMs = 15000) {
   throw new Error(`The automation browser for "${profileDir}" did not become ready. ${portHint}`);
 }
 
+// Folders Chrome fills with downloaded components and caches. None of them hold logins
+// (cookies, Local Storage, IndexedDB and saved sessions stay), so the automation profiles
+// can be trimmed before every launch to keep work\ small.
+const PROFILE_ROOT_TRIM_DIRS = [
+  "OptGuideOnDeviceModel", // Chrome's on-device AI model, about 4 GB
+  "OptGuideOnDeviceClassifierModel",
+  "optimization_guide_model_store",
+  "component_crx_cache",
+  "extensions_crx_cache",
+  "WasmTtsEngine",
+  "GrShaderCache",
+  "GraphiteDawnCache",
+  "ShaderCache",
+];
+const PROFILE_SUBDIR_TRIM_DIRS = [
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "DawnGraphiteCache",
+  "DawnWebGPUCache",
+  path.join("Service Worker", "CacheStorage"),
+];
+
+async function trimProfile(profileDir) {
+  const targets = PROFILE_ROOT_TRIM_DIRS.map((name) => path.join(profileDir, name));
+  const entries = await fsp.readdir(profileDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.isDirectory() && (entry.name === "Default" || /^Profile \d+$/.test(entry.name))) {
+      for (const sub of PROFILE_SUBDIR_TRIM_DIRS) {
+        targets.push(path.join(profileDir, entry.name, sub));
+      }
+    }
+  }
+
+  for (const target of targets) {
+    // Best effort: a locked file only means that folder is trimmed next time.
+    await fsp.rm(target, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
+  }
+}
+
 // cdpPort 0 (the default) lets the browser pick a free port, so CTBC and SHOPLINE never collide.
 async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 }) {
   const chromePath = getChromePath();
@@ -96,6 +136,8 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
   const runningEndpoint = await getOwnBrowserEndpoint(resolvedProfileDir);
   if (!runningEndpoint) {
     await fsp.rm(path.join(resolvedProfileDir, "DevToolsActivePort"), { force: true });
+    // Files are only free to delete while this profile's browser is closed.
+    await trimProfile(resolvedProfileDir);
   }
 
   // When the profile is already open, this just opens a new blank window in that browser.
@@ -104,6 +146,11 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
     [
       `--user-data-dir=${resolvedProfileDir}`,
       `--remote-debugging-port=${cdpPort}`,
+      // Stop Chrome downloading components such as its ~4 GB on-device AI model into the
+      // profile. Playwright adds the same flag when it launches browsers itself.
+      "--disable-component-update",
+      // Also skip the optimization-guide models (~40 MB, re-fetched after every trim).
+      "--disable-features=OptimizationHints,OptimizationGuideModelDownloading",
       "--start-maximized",
       "--new-window",
       "about:blank",
@@ -151,4 +198,5 @@ module.exports = {
   launchBrowser,
   launchPersistentContext,
   newContextWithDownloads,
+  trimProfile,
 };

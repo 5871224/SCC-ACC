@@ -130,24 +130,24 @@ async function main() {
       downloadDir,
       cdpPort: Number(process.env.CTBC_CHROME_CDP_PORT || 0),
     });
-    const existingPages = context.pages();
-    const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
-    const page = blankPage || (await context.newPage());
-    await page.bringToFront();
-
-    for (const candidate of existingPages) {
-      if (candidate !== page && candidate.url() === "about:blank") {
-        await candidate.close().catch(() => {});
-      }
-    }
-
-    const jobs = getConfiguredCtbcJobs(process.env);
-    if (!jobs.length) {
-      throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
-    }
-
     let pool = null;
     try {
+      const existingPages = context.pages();
+      const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
+      const page = blankPage || (await context.newPage());
+      await page.bringToFront();
+
+      for (const candidate of existingPages) {
+        if (candidate !== page && candidate.url() === "about:blank") {
+          await candidate.close().catch(() => {});
+        }
+      }
+
+      const jobs = getConfiguredCtbcJobs(process.env);
+      if (!jobs.length) {
+        throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
+      }
+
       if (shouldImport) {
         pool = await connectSql();
       }
@@ -159,6 +159,10 @@ async function main() {
       if (pool) {
         await pool.close().catch(() => {});
       }
+      // Disconnect from Chrome (the window stays open). This lets Playwright delete its
+      // temp folder (%TEMP%\playwright-artifacts-*), which holds discarded trace data
+      // with bank page content; exiting without disconnecting leaves it behind.
+      await context.browser()?.close().catch(() => {});
     }
 
     return;

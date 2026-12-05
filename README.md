@@ -1,18 +1,22 @@
 # SCC-ACC
 
-此專案來自本地工作區，準備上傳到 GitHub 倉庫 `5871224/SCC-ACC`。
+每日帳務自動化：下載中信網銀存款明細與 SHOPLINE 已結算餘額明細，匯入 SQL Server。
 
-快速說明：
+## 執行
+雙擊批次檔：
 
-- 使用 `upload_to_github.bat` 可在 Windows 上自動初始化 Git、建立 commit、並透過 GitHub CLI (`gh`) 建立遠端並推送。
-- 範例：
+- `中信網銀.bat`：登入中信 e-Cash，下載存款明細 CSV 並匯入 SQL
+- `已結算餘額明細.bat`：下載 SHOPLINE 已結算餘額收支明細並匯入 SQL
+- `run_shopline_payment_center_export.bat`：只下載 SHOPLINE 報表
 
-```bat
-upload_to_github.bat public
-```
+第一次使用前，把 `.env.example` 複製成 `.env` 並填入帳密與 SQL 設定。
 
-先決條件：
+## 檔案位置（`work\`，不進 Git）
+- `downloads\`：中信 CSV
+- `shopline-downloads\`：SHOPLINE xlsx
+- `traces\`：中信流程失敗時的截圖與 trace.zip
+- `chrome-profile\`、`shopline-browser-profile\`：自動化用的瀏覽器設定檔（保存登入狀態）
 
-- 已安裝 `git` 與 `gh`（GitHub CLI），且 `gh` 已登入對應 GitHub 帳號。
-
-若需要我直接在此環境執行推送，請確認你同意且已登入 `gh`，我會執行後續步驟。
+## 免安裝版
+`npm run package:portable` 會產生 `outputs\SCC-ACC-portable.zip`（內建 Node.js），
+解壓縮、放入 `.env` 即可在其他電腦執行，不需安裝 Node.js。

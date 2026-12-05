@@ -4,7 +4,6 @@
   "description": "",
   "main": "src/index.js",
   "scripts": {
-    "parse:sample": "node src/index.js --csv \"C:\\Users\\5871224\\Desktop\\PCMS20260614141947EC02002.csv\"",
     "download": "node src/index.js --download",
     "download:import": "node src/index.js --download --import",
     "shopline:payment-center-export": "node scripts/shopline_payment_center_export.js",

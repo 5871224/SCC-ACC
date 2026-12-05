@@ -2,7 +2,9 @@ const fs = require("fs/promises");
 const path = require("path");
 
 const CTBC_BASE_URL = "https://ecash.ctbcbank.com/PCMS/index";
+const LOGGED_IN_URL = /\/PCMS\/(showDashBoard|aq102001\/)/;
 const ctbcStartedAt = Date.now();
+const pagesWithHandlers = new WeakSet();
 
 function logStep(message) {
   const elapsed = String(Date.now() - ctbcStartedAt).padStart(6, " ");
@@ -70,22 +72,30 @@ async function clickIfPresent(locator) {
   return true;
 }
 
-async function closeCookieBanner(page) {
-  const cookieButton = page.getByRole("button", { name: "我知道了" });
-  await clickIfPresent(cookieButton);
+// Registers page-level handlers once per page (the same page is reused for every job).
+async function setupPageHandlers(page) {
+  if (pagesWithHandlers.has(page)) {
+    return;
+  }
+  pagesWithHandlers.add(page);
+
+  page.on("dialog", async (dialog) => {
+    console.log(`[dialog] ${dialog.type()}: ${dialog.message()}`);
+    await dialog.accept().catch(() => {});
+  });
+
+  // Playwright clicks the cookie banner away whenever it shows up before an action,
+  // so the flow no longer has to call a "close banner" helper at every step.
+  await page.addLocatorHandler(
+    page.getByRole("button", { name: "我知道了" }),
+    async (button) => {
+      await button.click({ timeout: 1000 }).catch(() => {});
+    },
+    { noWaitAfter: true }
+  );
 }
 
-async function confirmReLoginIfPresent(page) {
-  const confirmLoginButton = page.getByRole("button", { name: "確認登入" });
-  if (!(await confirmLoginButton.count())) {
-    return false;
-  }
-
-  const visible = await confirmLoginButton.isVisible().catch(() => false);
-  if (!visible) {
-    return false;
-  }
-
+async function confirmReLogin(page, confirmLoginButton) {
   logStep("Detected CTBC re-login confirmation modal. Confirming login.");
   await page.waitForTimeout(300);
 
@@ -100,30 +110,6 @@ async function confirmReLoginIfPresent(page) {
   }
 
   await page.waitForLoadState("domcontentloaded").catch(() => {});
-  return true;
-}
-
-async function waitForLoginFormReady(page, timeoutMs = 20000) {
-  const loginFormReady = (async () => {
-    await page.waitForSelector("#cid", { state: "visible", timeout: timeoutMs });
-    await page.waitForSelector("#userid", { state: "visible", timeout: timeoutMs });
-    await page.waitForSelector("#password", { state: "visible", timeout: timeoutMs });
-    return "login-form";
-  })();
-
-  const alreadyLoggedIn = (async () => {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      if (/\/PCMS\/(showDashBoard|aq102001\/)/.test(page.url())) {
-        return "already-logged-in";
-      }
-      await closeCookieBanner(page);
-      await page.waitForTimeout(250);
-    }
-    throw new Error("CTBC login form did not become ready in time.");
-  })();
-
-  return Promise.race([loginFormReady, alreadyLoggedIn]);
 }
 
 async function fillWhenAccepted(page, selector, value, timeoutMs = 15000) {
@@ -158,30 +144,46 @@ async function openLoginPage(page) {
   logStep("Opening CTBC login page...");
   await page.goto(CTBC_BASE_URL, { waitUntil: "commit", timeout: 20000 });
   logStep(`CTBC login page opened: ${page.url()}`);
-  await closeCookieBanner(page);
 }
 
 async function waitForDashboardReady(page, timeoutMs = 20000) {
-  const startedAt = Date.now();
+  const deadline = Date.now() + timeoutMs;
+  const notReady = new Error("CTBC dashboard did not become ready after login.");
 
-  while (Date.now() - startedAt < timeoutMs) {
-    const url = page.url();
-    if (url.includes("/PCMS/sysExceptionHandler")) {
-      throw new Error("CTBC redirected to sysExceptionHandler right after login.");
-    }
-
-    if (url.includes("/PCMS/showDashBoard") || url.includes("/PCMS/aq102001/")) {
-      const logoutReady = (await page.locator("#logout").count()) > 0;
-      const queryTreeReady = (await page.locator("#tree-AQ").count()) > 0;
-      if (logoutReady || queryTreeReady || url.includes("/PCMS/aq102001/")) {
-        return;
-      }
-    }
-
-    await page.waitForTimeout(300);
+  const reachedKnownPage = await page
+    .waitForURL(/\/PCMS\/(showDashBoard|aq102001\/|sysExceptionHandler)/, {
+      waitUntil: "commit",
+      timeout: timeoutMs,
+    })
+    .then(
+      () => true,
+      () => false
+    );
+  if (!reachedKnownPage) {
+    throw notReady;
   }
 
-  throw new Error("CTBC dashboard did not become ready after login.");
+  const url = page.url();
+  if (url.includes("/PCMS/sysExceptionHandler")) {
+    throw new Error("CTBC redirected to sysExceptionHandler right after login.");
+  }
+  if (url.includes("/PCMS/aq102001/")) {
+    return;
+  }
+
+  // On the dashboard, wait until either the logout button or the account query tree exists.
+  const dashboardReady = await page
+    .locator("#logout")
+    .or(page.locator("#tree-AQ"))
+    .first()
+    .waitFor({ state: "attached", timeout: Math.max(deadline - Date.now(), 1) })
+    .then(
+      () => true,
+      () => false
+    );
+  if (!dashboardReady) {
+    throw notReady;
+  }
 }
 
 async function openMenuPathToDepositDetail(page) {
@@ -209,36 +211,37 @@ async function openMenuPathToDepositDetail(page) {
   await depositDetailLink.click();
 }
 
+// After submitting the login form, wait for whichever comes first: the logged-in URL,
+// or CTBC's "already logged in elsewhere" modal (confirmed at most once).
 async function waitForPostLoginState(page, timeoutMs) {
-  const startedAt = Date.now();
+  const deadline = Date.now() + timeoutMs;
+  const confirmLoginButton = page.getByRole("button", { name: "確認登入" });
   let reLoginConfirmed = false;
 
-  while (Date.now() - startedAt < timeoutMs) {
-    if (/\/PCMS\/(showDashBoard|aq102001\/)/.test(page.url())) {
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    const waiters = [
+      page.waitForURL(LOGGED_IN_URL, { waitUntil: "commit", timeout: remaining }).then(() => "logged-in"),
+    ];
+    if (!reLoginConfirmed) {
+      waiters.push(
+        confirmLoginButton.waitFor({ state: "visible", timeout: remaining }).then(() => "re-login")
+      );
+    }
+
+    const outcome = await Promise.race(waiters.map((waiter) => waiter.catch(() => "timeout")));
+    if (outcome === "logged-in") {
       return;
     }
-
-    if (!reLoginConfirmed && (await confirmReLoginIfPresent(page))) {
-      reLoginConfirmed = true;
-      continue;
+    if (outcome !== "re-login") {
+      break;
     }
 
-    if ((await page.locator("#cid").count()) === 0) {
-      await page.waitForTimeout(300);
-      continue;
-    }
-
-    await page.waitForTimeout(500);
+    reLoginConfirmed = true;
+    await confirmReLogin(page, confirmLoginButton);
   }
 
   throw new Error("CTBC login appears to have stayed on the login page.");
-}
-
-function attachDialogHandler(page) {
-  page.on("dialog", async (dialog) => {
-    console.log(`[dialog] ${dialog.type()}: ${dialog.message()}`);
-    await dialog.accept().catch(() => {});
-  });
 }
 
 async function logoutIfNeeded(page) {
@@ -253,7 +256,7 @@ async function login(page, credentials, timeoutMs = 60000) {
 
   await openLoginPage(page);
   await logoutIfNeeded(page);
-  if (/\/PCMS\/(showDashBoard|aq102001\/)/.test(page.url())) {
+  if (LOGGED_IN_URL.test(page.url())) {
     logStep("CTBC session is already logged in.");
     return;
   }
@@ -283,7 +286,6 @@ async function login(page, credentials, timeoutMs = 60000) {
   }
   logStep("Submitting CTBC login...");
   await loginButton.click();
-  await closeCookieBanner(page);
 
   logStep("Waiting for post-login navigation...");
   await waitForPostLoginState(page, timeoutMs);
@@ -292,10 +294,10 @@ async function login(page, credentials, timeoutMs = 60000) {
 }
 
 async function ensureLoggedIn(page, credentials, timeoutMs = 300000) {
-  attachDialogHandler(page);
+  await setupPageHandlers(page);
 
   const currentUrl = page.url();
-  if (/\/PCMS\/(showDashBoard|aq102001\/)/.test(currentUrl)) {
+  if (LOGGED_IN_URL.test(currentUrl)) {
     return;
   }
 
@@ -306,7 +308,6 @@ async function gotoDepositDetailQuery(page) {
   logStep("Opening CTBC deposit detail query page from dashboard menu...");
   await openMenuPathToDepositDetail(page);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
-  await closeCookieBanner(page);
 
   if (page.url().includes("/PCMS/sysExceptionHandler")) {
     throw new Error("CTBC redirected to sysExceptionHandler while opening deposit detail from menu.");
@@ -375,20 +376,26 @@ async function isNoDataPage(page) {
 }
 
 async function waitForSearchResult(page, timeoutMs = 10000) {
-  const startedAt = Date.now();
   const downloadButton = page.locator("button.ibtn-download");
+  const noDataMessage = page.getByText("此日期無資料");
 
-  while (Date.now() - startedAt < timeoutMs) {
+  // Wait for whichever result appears first: the download button or the "no data" message.
+  const appeared = await downloadButton
+    .or(noDataMessage)
+    .first()
+    .waitFor({ state: "visible", timeout: timeoutMs })
+    .then(
+      () => true,
+      () => false
+    );
+
+  if (appeared) {
     if (await isNoDataPage(page)) {
       return "no-data";
     }
-
-    const buttonVisible = await downloadButton.isVisible().catch(() => false);
-    if (buttonVisible) {
+    if (await downloadButton.isVisible().catch(() => false)) {
       return "has-data";
     }
-
-    await page.waitForTimeout(250);
   }
 
   throw new Error("CTBC search result did not become ready in time.");
@@ -428,39 +435,22 @@ async function downloadCsv(page, downloadDir) {
       : getCsvFallbackFilename();
   const targetPath = path.join(downloadDir, filename);
 
+  // browser.js points Chrome's own downloads at downloadDir (Browser.setDownloadBehavior),
+  // so the file usually lands at targetPath by itself.
   if (await waitForFile(targetPath, 5000)) {
     logStep(`Downloaded CSV already exists: ${targetPath}`);
     return targetPath;
   }
 
-  const sourcePath = await download.path().catch(() => null);
-
-  if (sourcePath && sourcePath !== targetPath) {
-    try {
-      await fs.rename(sourcePath, targetPath);
-    } catch {
-      if (!(await fileExists(targetPath))) {
-        try {
-          await download.saveAs(targetPath);
-        } catch (error) {
-          if (!(await fileExists(targetPath))) {
-            throw error;
-          }
-        }
-      }
-      if (await fileExists(sourcePath)) {
-        await fs.unlink(sourcePath).catch(() => {});
-      }
-    }
-  } else {
-    try {
-      await download.saveAs(targetPath);
-    } catch (error) {
-      if (!(await fileExists(targetPath))) {
-        throw error;
-      }
+  // Otherwise let Playwright copy it out, then remove its temporary copy.
+  try {
+    await download.saveAs(targetPath);
+  } catch (error) {
+    if (!(await fileExists(targetPath))) {
+      throw error;
     }
   }
+  await download.delete().catch(() => {});
   logStep(`Downloaded CSV: ${targetPath}`);
   return targetPath;
 }
@@ -470,6 +460,63 @@ async function isErrCacheMiss(page) {
   return bodyText.includes("ERR_CACHE_MISS") || bodyText.includes("確認重新提交表單");
 }
 
+function getFailureArtifactPath(traceDir, label, extension) {
+  const stamp = path.basename(getCsvFallbackFilename(), ".csv").replace(/^CTBC_/, "");
+  return path.join(traceDir, `ctbc-${stamp}-${label}.${extension}`);
+}
+
+async function saveFailureScreenshot(page, traceDir, label) {
+  if (!traceDir) {
+    return;
+  }
+  const screenshotPath = getFailureArtifactPath(traceDir, label, "png");
+  await fs.mkdir(traceDir, { recursive: true });
+  const saved = await page
+    .screenshot({ path: screenshotPath, fullPage: true })
+    .then(
+      () => true,
+      () => false
+    );
+  if (saved) {
+    console.error(`CTBC failure screenshot saved: ${screenshotPath}`);
+  }
+}
+
+// Tracing starts only after login, so the trace never contains the typed credentials.
+// It is saved only when a step fails; on success it is discarded.
+async function startTracing(page, traceDir) {
+  if (!traceDir) {
+    return null;
+  }
+  const tracing = page.context().tracing;
+  try {
+    await tracing.start({ screenshots: true, snapshots: true });
+    return tracing;
+  } catch (error) {
+    logStep(`CTBC tracing could not start (${error.message}); continuing without it.`);
+    return null;
+  }
+}
+
+async function stopTracing(tracing, traceDir, failed) {
+  if (!tracing) {
+    return;
+  }
+  if (!failed) {
+    await tracing.stop().catch(() => {});
+    return;
+  }
+  const tracePath = getFailureArtifactPath(traceDir, "trace", "zip");
+  await fs.mkdir(traceDir, { recursive: true });
+  try {
+    await tracing.stop({ path: tracePath });
+    console.error(`CTBC failure trace saved: ${tracePath}`);
+    console.error(`Open it with: npx playwright show-trace "${tracePath}"`);
+  } catch (error) {
+    console.error(`CTBC failure trace could not be saved: ${error.message}`);
+  }
+}
+
 async function downloadCtbcCsv({
   page,
   credentials,
@@ -477,8 +524,17 @@ async function downloadCtbcCsv({
   dateFrom,
   dateTo,
   downloadDir,
+  traceDir,
 }) {
-  await ensureLoggedIn(page, credentials);
+  try {
+    await ensureLoggedIn(page, credentials);
+  } catch (error) {
+    await saveFailureScreenshot(page, traceDir, "login");
+    throw error;
+  }
+
+  const tracing = await startTracing(page, traceDir);
+  let failed = false;
   try {
     await gotoDepositDetailQuery(page);
     await chooseAccount(page, accountMatch);
@@ -491,7 +547,11 @@ async function downloadCtbcCsv({
     }
 
     return await downloadCsv(page, downloadDir);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    await stopTracing(tracing, traceDir, failed);
     await logoutIfNeeded(page).catch(() => {});
   }
 }

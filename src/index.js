@@ -68,7 +68,7 @@ function getConfiguredCtbcJobs(env) {
   ].filter(Boolean);
 }
 
-async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
+async function runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool) {
   const downloadedFile = await downloadCtbcCsv({
     page,
     credentials: job.credentials,
@@ -76,6 +76,7 @@ async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
     dateFrom: process.env.CTBC_DATE_FROM,
     dateTo: process.env.CTBC_DATE_TO,
     downloadDir,
+    traceDir,
   });
 
   if (!downloadedFile) {
@@ -117,6 +118,7 @@ async function main() {
     path.resolve(process.cwd(), "work", "chrome-profile"),
     "Chrome profile"
   );
+  const traceDir = path.resolve(process.cwd(), "work", "traces");
 
   if (shouldDownload) {
     const context = await launchPersistentContext({ profileDir, downloadDir });
@@ -143,7 +145,7 @@ async function main() {
       }
 
       for (const job of jobs) {
-        await runCtbcJob(page, job, downloadDir, shouldImport, pool);
+        await runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool);
       }
     } finally {
       if (pool) {

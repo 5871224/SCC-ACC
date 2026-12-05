@@ -25,10 +25,29 @@ function formatCtbcDate(date) {
   return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
 }
 
-function getCtbcQueryStartDate() {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 4);
-  return formatCtbcDate(startDate);
+const DEFAULT_QUERY_DAYS = 4;
+const CTBC_MAX_HISTORY_MONTHS = 6; // e-Cash only offers the last six months
+
+// Normally query the last 4 days, as before. If the newest transaction already in SQL is
+// older than that (e.g. nobody ran this over a long holiday), start from that day instead so
+// the missed days are filled in; duplicates are skipped by the import. CTBC only keeps six
+// months, so never go back further than that.
+function getCtbcQueryStartDate(lastImportedDate, today = new Date()) {
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  let start = new Date(startOfToday);
+  start.setDate(start.getDate() - DEFAULT_QUERY_DAYS);
+
+  if (lastImportedDate && lastImportedDate < start) {
+    start = new Date(lastImportedDate.getFullYear(), lastImportedDate.getMonth(), lastImportedDate.getDate());
+  }
+
+  const earliest = new Date(startOfToday);
+  earliest.setMonth(earliest.getMonth() - CTBC_MAX_HISTORY_MONTHS);
+  earliest.setDate(earliest.getDate() + 1);
+  const clamped = start < earliest;
+
+  return { startDate: formatCtbcDate(clamped ? earliest : start), clamped };
 }
 
 async function fileExists(filePath) {
@@ -352,10 +371,17 @@ async function chooseAccount(page, accountMatch) {
   await select.selectOption(selectedOption.value);
 }
 
-async function fillDateRange(page, dateFrom, dateTo) {
-  const startDate = getCtbcQueryStartDate();
-  void dateFrom;
-  void dateTo;
+async function fillDateRange(page, lastImportedDate) {
+  const { startDate, clamped } = getCtbcQueryStartDate(lastImportedDate);
+  if (lastImportedDate) {
+    logStep(`Last transaction already in SQL: ${formatCtbcDate(lastImportedDate)}.`);
+  }
+  if (clamped) {
+    console.warn(
+      `注意：資料庫最後一筆中信交易已超過 ${CTBC_MAX_HISTORY_MONTHS} 個月，` +
+        `中信只能查到 ${startDate} 之後的資料，更早的部分需要人工補登。`
+    );
+  }
   logStep(`Setting CTBC start date to ${startDate}.`);
   await page.locator("#query_date_start_id").waitFor({ state: "visible", timeout: 5000 });
   await page.$eval(
@@ -535,8 +561,7 @@ async function downloadCtbcCsv({
   page,
   credentials,
   accountMatch,
-  dateFrom,
-  dateTo,
+  lastImportedDate,
   downloadDir,
   traceDir,
 }) {
@@ -552,7 +577,7 @@ async function downloadCtbcCsv({
   try {
     await gotoDepositDetailQuery(page);
     await chooseAccount(page, accountMatch);
-    await fillDateRange(page, dateFrom, dateTo);
+    await fillDateRange(page, lastImportedDate);
 
     const searchResult = await runSearch(page);
     if (searchResult === "no-data") {
@@ -572,4 +597,5 @@ async function downloadCtbcCsv({
 
 module.exports = {
   downloadCtbcCsv,
+  getCtbcQueryStartDate,
 };

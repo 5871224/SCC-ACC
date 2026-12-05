@@ -3,8 +3,13 @@ require("dotenv").config();
 const fs = require("fs/promises");
 const path = require("path");
 const { spawnSync } = require("child_process");
-const { connectSql } = require("../src/db");
-const { insertShoplineAccountDetailRows } = require("../src/shopline_account_detail_import");
+const { connectSql, fetchLastImportedDate } = require("../src/db");
+const {
+  findShoplineGap,
+  formatTableName,
+  getShoplineAccountDetailConfig,
+  insertShoplineAccountDetailRows,
+} = require("../src/shopline_account_detail_import");
 const { parseShoplineWorkbook } = require("../src/shopline");
 
 function getArg(flag) {
@@ -114,6 +119,11 @@ async function main() {
 
   const pool = await connectSql();
   try {
+    // Check before inserting, so the comparison uses what was in SQL before this run.
+    const config = getShoplineAccountDetailConfig();
+    const lastImportedDate = await fetchLastImportedDate(pool, config.accountSubject, formatTableName(config));
+    const gap = findShoplineGap(lastImportedDate, parsed.rows);
+
     const insertedCount = await insertShoplineAccountDetailRows(pool, parsed.rows);
     console.log(
       JSON.stringify(
@@ -126,6 +136,23 @@ async function main() {
         2
       )
     );
+
+    if (gap) {
+      console.warn(
+        [
+          "",
+          "==================================================================",
+          "注意：SHOPLINE 資料可能有缺口",
+          `資料庫最後一筆是 ${gap.from}，這次下載的報表最早只到 ${gap.to}。`,
+          `${gap.from} 到 ${gap.to} 之間的交易可能沒有匯入（報表只涵蓋最近一週）。`,
+          "請到 SHOPLINE 手動匯出這段期間的「已結算餘額收支明細」，再執行：",
+          '  runtime\\node.exe scripts\\shopline_payment_center_import.js --file "下載的檔案路徑"',
+          "（不是免安裝版的話，把 runtime\\node.exe 換成 node；重複的資料會自動跳過）",
+          "若這段期間本來就沒有交易，可以忽略這則提醒。",
+          "==================================================================",
+        ].join("\n")
+      );
+    }
   } finally {
     await pool.close().catch(() => {});
   }

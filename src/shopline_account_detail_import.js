@@ -193,7 +193,40 @@ async function insertShoplineAccountDetailRows(pool, rows, env = process.env) {
   return insertedCount;
 }
 
+function toLocalDay(dateTimeText) {
+  const matched = String(dateTimeText || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return matched ? new Date(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3])) : null;
+}
+
+function formatDay(date) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+}
+
+// The export always covers only the last week. If the newest SHOPLINE row already in SQL is
+// older than the earliest row in this report, the days in between were never downloaded
+// (e.g. nobody ran this for over a week). Returns that range, or null when the data connects.
+function findShoplineGap(lastImportedDate, rows) {
+  if (!lastImportedDate || !rows.length) {
+    return null;
+  }
+
+  const days = rows.map((row) => toLocalDay(row.transactionTime)).filter(Boolean);
+  if (!days.length) {
+    return null;
+  }
+
+  const earliestInReport = new Date(Math.min(...days.map((day) => day.getTime())));
+  if (earliestInReport <= lastImportedDate) {
+    return null;
+  }
+
+  return { from: formatDay(lastImportedDate), to: formatDay(earliestInReport) };
+}
+
 module.exports = {
+  findShoplineGap,
+  formatTableName,
   getShoplineAccountDetailConfig,
   insertShoplineAccountDetailRows,
   splitAmount,

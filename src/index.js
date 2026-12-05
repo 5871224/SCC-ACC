@@ -4,7 +4,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { launchPersistentContext } = require("./browser");
 const { parseCtbcCsv } = require("./csv");
-const { connectSql, importTransactionsFromCsv } = require("./db");
+const { connectSql, fetchLastImportedDate, importTransactionsFromCsv } = require("./db");
 const { downloadCtbcCsv } = require("./ctbc");
 
 function getArg(flag) {
@@ -69,12 +69,14 @@ function getConfiguredCtbcJobs(env) {
 }
 
 async function runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool) {
+  // With SQL available, reach back to the last imported day so missed days are filled in.
+  const lastImportedDate = pool ? await fetchLastImportedDate(pool, job.accountSubject) : null;
+
   const downloadedFile = await downloadCtbcCsv({
     page,
     credentials: job.credentials,
     accountMatch: job.accountMatch,
-    dateFrom: process.env.CTBC_DATE_FROM,
-    dateTo: process.env.CTBC_DATE_TO,
+    lastImportedDate,
     downloadDir,
     traceDir,
   });

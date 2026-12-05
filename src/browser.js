@@ -197,24 +197,7 @@ async function launchPersistentContext({ profileDir, downloadDir, cdpPort = 0 })
   return defaultContext;
 }
 
-async function launchBrowser() {
-  return chromium.launch({
-    channel: "chrome",
-    headless: false,
-  });
-}
-
-async function newContextWithDownloads(browser, downloadDir) {
-  return browser.newContext({
-    acceptDownloads: true,
-    downloadsPath: path.resolve(downloadDir),
-    viewport: { width: 1440, height: 960 },
-  });
-}
-
 module.exports = {
-  launchBrowser,
   launchPersistentContext,
-  newContextWithDownloads,
   trimProfile,
 };

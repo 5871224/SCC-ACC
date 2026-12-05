@@ -11,13 +11,18 @@ if not exist ".env" (
   exit /b 1
 )
 
-where node >nul 2>nul
-if errorlevel 1 (
-  echo Node.js was not found in PATH.
-  echo Install Node.js or open a terminal where node is available.
-  echo.
-  pause
-  exit /b 1
+rem Use the bundled Node.js (portable package) when present, otherwise the installed one.
+set "NODE_EXE=%~dp0runtime\node.exe"
+if not exist "%NODE_EXE%" (
+  where node >nul 2>nul
+  if errorlevel 1 (
+    echo Node.js was not found.
+    echo Install Node.js, or use the portable package, which includes it.
+    echo.
+    pause
+    exit /b 1
+  )
+  set "NODE_EXE=node"
 )
 
 if not exist "node_modules\dotenv\package.json" (
@@ -39,7 +44,7 @@ if not exist "node_modules\dotenv\package.json" (
 
 echo Running CTBC download and import flow...
 echo.
-node src/index.js --download --import
+"%NODE_EXE%" src/index.js --download --import
 set EXIT_CODE=%ERRORLEVEL%
 
 echo.

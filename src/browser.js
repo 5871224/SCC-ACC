@@ -8,10 +8,16 @@ function getChromePath() {
     return envChromePath;
   }
 
+  // Prefer Chrome; fall back to Microsoft Edge, which ships with Windows 10/11,
+  // so the portable package works without installing a browser.
+  const localAppData = process.env.LOCALAPPDATA || "";
   const candidates = [
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  ];
+    localAppData && path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ].filter(Boolean);
 
   return candidates.find((candidate) => require("fs").existsSync(candidate));
 }
@@ -46,7 +52,7 @@ async function waitForCdp(port, timeoutMs = 15000) {
 async function launchPersistentContext({ profileDir, downloadDir }) {
   const chromePath = getChromePath();
   if (!chromePath) {
-    throw new Error("Google Chrome executable was not found.");
+    throw new Error("Neither Google Chrome nor Microsoft Edge was found. Set CTBC_CHROME_PATH in .env.");
   }
 
   const cdpPort = Number(process.env.CTBC_CHROME_CDP_PORT || 9222);

@@ -177,7 +177,7 @@ async function fetchLastImportedDate(pool, accountSubject, tableName = "dbo.帳�
     .input("accountSubject", sql.NVarChar(20), accountSubject)
     .query(`
       SELECT CONVERT(char(10), MAX(日期), 23) AS lastDate
-      FROM ${tableName}
+      FROM ${tableName} WITH (NOLOCK)
       WHERE 帳戶科目 = @accountSubject
     `);
 

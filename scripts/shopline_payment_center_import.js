@@ -121,7 +121,13 @@ async function main() {
   try {
     // Check before inserting, so the comparison uses what was in SQL before this run.
     const config = getShoplineAccountDetailConfig();
-    const lastImportedDate = await fetchLastImportedDate(pool, config.accountSubject, formatTableName(config));
+    // Only used for the gap warning, so a failed lookup must not stop the import.
+    const lastImportedDate = await fetchLastImportedDate(pool, config.accountSubject, formatTableName(config)).catch(
+      (error) => {
+        console.warn(`查不到資料庫最後匯入日期（${error.message}），這次不檢查資料缺口。`);
+        return null;
+      }
+    );
     const gap = findShoplineGap(lastImportedDate, parsed.rows);
 
     const insertedCount = await insertShoplineAccountDetailRows(pool, parsed.rows);

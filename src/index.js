@@ -68,10 +68,40 @@ function getConfiguredCtbcJobs(env) {
   ].filter(Boolean);
 }
 
-async function runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool) {
-  // With SQL available, reach back to the last imported day so missed days are filled in.
-  const lastImportedDate = pool ? await fetchLastImportedDate(pool, job.accountSubject) : null;
+const LAST_DATE_TIMEOUT_MS = 15000;
 
+// With SQL available, reach back to the last imported day so missed days are filled in.
+// This only widens the query range, so any problem falls back to the default 4 days
+// instead of holding up the download.
+async function getLastImportedDateSafely(pool, job) {
+  if (!pool) {
+    return null;
+  }
+
+  console.log(`${job.label}：查詢資料庫最後匯入日期...`);
+  let timer;
+  try {
+    return await Promise.race([
+      fetchLastImportedDate(pool, job.accountSubject),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`超過 ${LAST_DATE_TIMEOUT_MS / 1000} 秒沒有回應`)),
+          LAST_DATE_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } catch (error) {
+    console.warn(`${job.label}：查不到最後匯入日期（${error.message}），改查最近 4 天。`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool) {
+  const lastImportedDate = await getLastImportedDateSafely(pool, job);
+
+  console.log(`${job.label}：開啟中信網銀...`);
   const downloadedFile = await downloadCtbcCsv({
     page,
     credentials: job.credentials,
@@ -127,6 +157,7 @@ async function main() {
       : path.resolve(process.cwd(), "work", "traces");
 
   if (shouldDownload) {
+    console.log("啟動自動化瀏覽器...");
     const context = await launchPersistentContext({
       profileDir,
       downloadDir,
@@ -151,6 +182,7 @@ async function main() {
       }
 
       if (shouldImport) {
+        console.log("連線資料庫...");
         pool = await connectSql();
       }
 

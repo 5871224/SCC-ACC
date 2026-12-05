@@ -118,6 +118,18 @@ async function trimProfile(profileDir) {
     }
   }
 
+  // The certificate revocation list (CRLSet, ~9 MB) is kept in numbered version folders.
+  // Chrome normally removes the old one after updating, but component updates are off,
+  // so keep only the newest version.
+  const crlDir = path.join(profileDir, "CertificateRevocation");
+  const crlVersions = (await fsp.readdir(crlDir, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name))
+    .map((entry) => Number(entry.name))
+    .sort((a, b) => b - a);
+  for (const oldVersion of crlVersions.slice(1)) {
+    targets.push(path.join(crlDir, String(oldVersion)));
+  }
+
   for (const target of targets) {
     // Best effort: a locked file only means that folder is trimmed next time.
     await fsp.rm(target, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});

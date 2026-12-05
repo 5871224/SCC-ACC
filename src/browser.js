@@ -139,7 +139,21 @@ async function trimProfile(profileDir) {
 // The browser always picks a free port itself (--remote-debugging-port=0): CTBC and SHOPLINE
 // never collide, and Chrome only writes DevToolsActivePort, which we rely on to find our
 // browser, when the port is chosen this way (Chrome 158 skips it for a fixed port).
-async function launchPersistentContext({ profileDir, downloadDir }) {
+// slim: trim the profile before launch and start Chrome with components, optimization-guide
+// models and extensions turned off, to keep work\ small. CTBC passes slim: false so its
+// browser stays a plain Chrome: after these settings were added, CTBC answered every login
+// with "系統忙碌中 (APP-1053)".
+const SLIM_ARGS = [
+  // Stop Chrome downloading components such as its ~4 GB on-device AI model into the
+  // profile. Playwright adds the same flag when it launches browsers itself.
+  "--disable-component-update",
+  // Also skip the optimization-guide models (~40 MB, re-fetched after every trim).
+  "--disable-features=OptimizationHints,OptimizationGuideModelDownloading",
+  // No extensions: auto-installed ones (Adobe Acrobat, ~20 MB) only add size.
+  "--disable-extensions",
+];
+
+async function launchPersistentContext({ profileDir, downloadDir, slim = true }) {
   const chromePath = getChromePath();
   if (!chromePath) {
     throw new Error("Neither Google Chrome nor Microsoft Edge was found. Set CTBC_CHROME_PATH in .env.");
@@ -154,7 +168,9 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
   if (!runningEndpoint) {
     await fsp.rm(path.join(resolvedProfileDir, "DevToolsActivePort"), { force: true });
     // Files are only free to delete while this profile's browser is closed.
-    await trimProfile(resolvedProfileDir);
+    if (slim) {
+      await trimProfile(resolvedProfileDir);
+    }
   }
 
   // When the profile is already open, this just opens a new blank window in that browser.
@@ -163,14 +179,7 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
     [
       `--user-data-dir=${resolvedProfileDir}`,
       "--remote-debugging-port=0",
-      // Stop Chrome downloading components such as its ~4 GB on-device AI model into the
-      // profile. Playwright adds the same flag when it launches browsers itself.
-      "--disable-component-update",
-      // Also skip the optimization-guide models (~40 MB, re-fetched after every trim).
-      "--disable-features=OptimizationHints,OptimizationGuideModelDownloading",
-      // No extensions: neither site needs one, and auto-installed ones (Adobe Acrobat, ~20 MB)
-      // only add size and run scripts on every page.
-      "--disable-extensions",
+      ...(slim ? SLIM_ARGS : []),
       "--start-maximized",
       "--new-window",
       "about:blank",

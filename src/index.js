@@ -161,6 +161,8 @@ async function main() {
     const context = await launchPersistentContext({
       profileDir,
       downloadDir,
+      // Plain Chrome, as before the work\ slimming: CTBC rejected the slimmed browser.
+      slim: false,
     });
     let pool = null;
     try {

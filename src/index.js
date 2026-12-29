@@ -98,17 +98,14 @@ async function getLastImportedDateSafely(pool, job) {
   }
 }
 
-async function runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool) {
+async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
   const lastImportedDate = await getLastImportedDateSafely(pool, job);
-
-  console.log(`${job.label}：開啟中信網銀...`);
   const downloadedFile = await downloadCtbcCsv({
     page,
     credentials: job.credentials,
     accountMatch: job.accountMatch,
     lastImportedDate,
     downloadDir,
-    traceDir,
   });
 
   if (!downloadedFile) {
@@ -150,52 +147,38 @@ async function main() {
     path.resolve(process.cwd(), "work", "chrome-profile"),
     "Chrome profile"
   );
-  // Set CTBC_TRACE=false in .env to turn off failure screenshots/traces.
-  const traceDir =
-    String(process.env.CTBC_TRACE || "true").toLowerCase() === "false"
-      ? null
-      : path.resolve(process.cwd(), "work", "traces");
 
   if (shouldDownload) {
-    console.log("啟動自動化瀏覽器...");
-    const context = await launchPersistentContext({
-      profileDir,
-      downloadDir,
-    });
+    const context = await launchPersistentContext({ profileDir, downloadDir });
+    const existingPages = context.pages();
+    const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
+    const page = blankPage || (await context.newPage());
+    await page.bringToFront();
+
+    for (const candidate of existingPages) {
+      if (candidate !== page && candidate.url() === "about:blank") {
+        await candidate.close().catch(() => {});
+      }
+    }
+
+    const jobs = getConfiguredCtbcJobs(process.env);
+    if (!jobs.length) {
+      throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
+    }
+
     let pool = null;
     try {
-      const existingPages = context.pages();
-      const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
-      const page = blankPage || (await context.newPage());
-      await page.bringToFront();
-
-      for (const candidate of existingPages) {
-        if (candidate !== page && candidate.url() === "about:blank") {
-          await candidate.close().catch(() => {});
-        }
-      }
-
-      const jobs = getConfiguredCtbcJobs(process.env);
-      if (!jobs.length) {
-        throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
-      }
-
       if (shouldImport) {
-        console.log("連線資料庫...");
         pool = await connectSql();
       }
 
       for (const job of jobs) {
-        await runCtbcJob(page, job, downloadDir, traceDir, shouldImport, pool);
+        await runCtbcJob(page, job, downloadDir, shouldImport, pool);
       }
     } finally {
       if (pool) {
         await pool.close().catch(() => {});
       }
-      // Disconnect from Chrome (the window stays open). This lets Playwright delete its
-      // temp folder (%TEMP%\playwright-artifacts-*), which holds discarded trace data
-      // with bank page content; exiting without disconnecting leaves it behind.
-      await context.browser()?.close().catch(() => {});
     }
 
     return;

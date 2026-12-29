@@ -1,0 +1,11 @@
+const assert = require('assert');
+const { getCtbcQueryStartDate } = require('../src/ctbc');
+const { findShoplineGap } = require('../src/shopline_account_detail_import');
+const today = new Date(2026, 11, 29);
+assert.deepStrictEqual(getCtbcQueryStartDate(null, today), { startDate: '2026/12/25', clamped: false });
+assert.deepStrictEqual(getCtbcQueryStartDate(new Date(2026, 11, 10), today), { startDate: '2026/12/10', clamped: false });
+assert.deepStrictEqual(getCtbcQueryStartDate(new Date(2026, 0, 1), today), { startDate: '2026/06/30', clamped: true });
+assert.deepStrictEqual(findShoplineGap(new Date(2026, 11, 10), [{ transactionTime: '2026-12-20 10:00:00' }]), { from: '2026/12/10', to: '2026/12/20' });
+assert.strictEqual(findShoplineGap(new Date(2026, 11, 20), [{ transactionTime: '2026-12-20 10:00:00' }]), null);
+assert.strictEqual(findShoplineGap(null, []), null);
+console.log('Date and gap checks passed.');

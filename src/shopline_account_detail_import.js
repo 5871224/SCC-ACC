@@ -109,7 +109,7 @@ function buildInsertStatement(tableName, isIdentity) {
     "\u9918\u984d",
     "\u5099\u8a3b",
     "\u8f49\u51fa\u5165\u5e33\u865f",
-    "\u8a3c\u8a18",
+    "\u8a3b\u8a18",
     "\u50b3\u7968\u55ae\u865f",
     "\u8a02\u55ae\u7de8\u865f",
     "\u5efa\u7acb\u6642\u9593"

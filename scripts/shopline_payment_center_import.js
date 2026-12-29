@@ -4,12 +4,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { connectSql, fetchLastImportedDate } = require("../src/db");
-const {
-  findShoplineGap,
-  formatTableName,
-  getShoplineAccountDetailConfig,
-  insertShoplineAccountDetailRows,
-} = require("../src/shopline_account_detail_import");
+const { findShoplineGap, formatTableName, getShoplineAccountDetailConfig, insertShoplineAccountDetailRows } = require("../src/shopline_account_detail_import");
 const { parseShoplineWorkbook } = require("../src/shopline");
 
 function getArg(flag) {
@@ -142,7 +137,6 @@ async function main() {
         2
       )
     );
-
     if (gap) {
       console.warn(
         [

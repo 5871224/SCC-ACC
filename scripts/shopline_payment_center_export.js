@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const fs = require("fs/promises");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const { launchPersistentContext } = require("../src/browser");
 
 function getArg(flag) {
@@ -63,6 +64,154 @@ function getPaymentCenterUrl() {
   );
 }
 
+function getDefaultChromeUserDataDir() {
+  if (!process.env.LOCALAPPDATA) {
+    return null;
+  }
+
+  return path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "User Data");
+}
+
+function shouldUseExistingChromeProfile() {
+  return String(process.env.SHOPLINE_USE_EXISTING_CHROME_PROFILE || "false").toLowerCase() === "true";
+}
+
+function getChromeProfileSourceDir() {
+  return (
+    process.env.SHOPLINE_CHROME_PROFILE_SOURCE_DIR ||
+    getDefaultChromeUserDataDir()
+  );
+}
+
+function getShoplineProfileMarkerPath(targetDir) {
+  return path.join(targetDir, ".shopline_profile_seeded");
+}
+
+function getChromeProfileName(sourceDir) {
+  try {
+    const localStatePath = path.join(sourceDir, "Local State");
+    const raw = require("fs").readFileSync(localStatePath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed?.profile?.last_used || "Default";
+  } catch {
+    return "Default";
+  }
+}
+
+function isRobocopySuccess(code) {
+  return code >= 0 && code < 8;
+}
+
+function buildChromeProfileSyncError(sourceProfileDir, targetProfileDir, result) {
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
+  const lower = output.toLowerCase();
+
+  if (
+    result.status === 16 ||
+    lower.includes("access is denied") ||
+    lower.includes("used by another process") ||
+    lower.includes("使用中") ||
+    lower.includes("被另一個程序使用")
+  ) {
+    return new Error(
+      [
+        "Chrome profile sync failed because Chrome is still using the source profile files.",
+        `Source: "${sourceProfileDir}"`,
+        `Target: "${targetProfileDir}"`,
+        "Please close all Chrome windows and rerun this script, or set SHOPLINE_USE_EXISTING_CHROME_PROFILE=false to use a fresh isolated profile.",
+      ].join(" ")
+    );
+  }
+
+  return new Error(
+    `Failed to sync Chrome profile from "${sourceProfileDir}" to "${targetProfileDir}" ` +
+      `(exit code ${result.status ?? "unknown"}). ${output}`.trim()
+  );
+}
+
+async function syncChromeProfile(sourceDir, targetDir) {
+  if (!sourceDir) {
+    return false;
+  }
+
+  const profileName = getChromeProfileName(sourceDir);
+  const sourceProfileDir = path.join(sourceDir, profileName);
+  const targetProfileDir = path.join(targetDir, profileName);
+
+  await ensureDir(targetDir);
+  if (await fs.stat(sourceProfileDir).then(() => true).catch(() => false)) {
+    await ensureDir(targetProfileDir);
+  }
+
+  const localStateSource = path.join(sourceDir, "Local State");
+  const localStateTarget = path.join(targetDir, "Local State");
+  if (await fs.stat(localStateSource).then(() => true).catch(() => false)) {
+    await fs.copyFile(localStateSource, localStateTarget).catch(() => {});
+  }
+
+  const robocopyArgs = [
+    sourceProfileDir,
+    targetProfileDir,
+    "/MIR",
+    "/B",
+    "/R:1",
+    "/W:1",
+    "/NFL",
+    "/NDL",
+    "/NJH",
+    "/NJS",
+    "/NP",
+    "/XD",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "Media Cache",
+    "Service Worker\\CacheStorage",
+    "Service Worker\\Database",
+    "Session Storage",
+    "Shared Dictionary",
+    "ShaderCache",
+    "Storage",
+    "DawnCache",
+    "component_crx_cache",
+  ];
+
+  const result = spawnSync("robocopy", robocopyArgs, {
+    stdio: "pipe",
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
+  if (!isRobocopySuccess(result.status ?? 16)) {
+    throw buildChromeProfileSyncError(sourceProfileDir, targetProfileDir, result);
+  }
+
+  return true;
+}
+
+async function isProfileSeeded(targetDir) {
+  const markerPath = getShoplineProfileMarkerPath(targetDir);
+  return fs
+    .access(markerPath)
+    .then(() => true)
+    .catch(() => false);
+}
+
+async function markProfileSeeded(targetDir, sourceDir) {
+  const markerPath = getShoplineProfileMarkerPath(targetDir);
+  const payload = JSON.stringify(
+    {
+      seededFrom: sourceDir,
+      seededAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+  await fs.writeFile(markerPath, payload, "utf8");
+}
+
 async function getPaymentFrame(page, timeoutMs = 30000) {
   await page.waitForSelector('iframe[title="Shopline Payment Center"]', {
     timeout: timeoutMs,
@@ -99,65 +248,6 @@ async function waitForShoplineLogin(page, timeoutMs = 300000) {
   }
 
   throw new Error("Timed out waiting for SHOPLINE login in the dedicated browser profile.");
-}
-
-function isOnPaymentCenter(currentUrl, paymentCenterUrl) {
-  try {
-    const current = new URL(currentUrl);
-    const target = new URL(paymentCenterUrl);
-    return current.host === target.host && current.pathname.startsWith(target.pathname);
-  } catch {
-    return false;
-  }
-}
-
-// SHOPLINE often lands on another admin page (e.g. /overview/online) instead of the payment
-// center, especially on the first visit of the day while it re-checks the login. Keep
-// returning to the payment center until its iframe shows up and the page stays there.
-async function openPaymentCenter(page, paymentCenterUrl, maxAttempts = 4) {
-  const iframeSelector = 'iframe[title="Shopline Payment Center"]';
-  const onPaymentCenter = () => isOnPaymentCenter(page.url(), paymentCenterUrl);
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (!onPaymentCenter()) {
-      if (attempt === 1) {
-        console.log(`Opening SHOPLINE payment center: ${paymentCenterUrl}`);
-      } else {
-        console.log(
-          `SHOPLINE went to ${page.url()} instead of the payment center; ` +
-            `opening it again (attempt ${attempt}/${maxAttempts})...`
-        );
-      }
-      await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
-    }
-
-    await waitForShoplineLogin(page);
-    if (!onPaymentCenter()) {
-      continue; // e.g. login finished on the overview page
-    }
-
-    // Wait for the payment center iframe, or for SHOPLINE to redirect away first.
-    const outcome = await Promise.race(
-      [
-        page.waitForSelector(iframeSelector, { timeout: 30000 }).then(() => "ready"),
-        page
-          .waitForURL((url) => !isOnPaymentCenter(url.href, paymentCenterUrl), { timeout: 30000 })
-          .then(() => "redirected"),
-      ].map((waiter) => waiter.catch(() => "timeout"))
-    );
-
-    if (outcome === "ready") {
-      // The redirect can also come right after the page renders; make sure we stayed.
-      await sleep(1500);
-      if (onPaymentCenter() && (await page.locator(iframeSelector).count()) > 0) {
-        return;
-      }
-    }
-  }
-
-  throw new Error(
-    `Could not stay on the SHOPLINE payment center after ${maxAttempts} attempts (last page: ${page.url()}).`
-  );
 }
 
 async function clickFirstVisible(locator, label, options = {}) {
@@ -373,6 +463,9 @@ async function main() {
     path.resolve(process.cwd(), "work", "shopline-browser-profile"),
     "SHOPLINE Chrome profile"
   );
+  const profileSourceDir = shouldUseExistingChromeProfile() ? getChromeProfileSourceDir() : null;
+  const refreshProfile = String(process.env.SHOPLINE_REFRESH_PROFILE || "false").toLowerCase() === "true";
+  const profileSeeded = await isProfileSeeded(profileDir);
 
   if (process.argv.includes("--dry-run")) {
     console.log(
@@ -382,6 +475,10 @@ async function main() {
           paymentCenterUrl,
           downloadDir,
           profileDir,
+          profileSourceDir,
+          useExistingChromeProfile: shouldUseExistingChromeProfile(),
+          refreshProfile,
+          profileSeeded,
           status: "dry-run",
         },
         null,
@@ -391,10 +488,13 @@ async function main() {
     return;
   }
 
-  const context = await launchPersistentContext({
-    profileDir,
-    downloadDir,
-  });
+  if (profileSourceDir && (!profileSeeded || refreshProfile)) {
+    console.log(`Syncing Chrome profile from: ${profileSourceDir}`);
+    await syncChromeProfile(profileSourceDir, profileDir);
+    await markProfileSeeded(profileDir, profileSourceDir);
+  }
+
+  const context = await launchPersistentContext({ profileDir, downloadDir });
   try {
     const existingPages = context.pages();
     const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
@@ -407,7 +507,8 @@ async function main() {
       }
     }
 
-    await openPaymentCenter(page, paymentCenterUrl);
+    await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
+    await waitForShoplineLogin(page);
     const frame = await getPaymentFrame(page);
     const scope = await chooseInteractionScope(page, frame);
 

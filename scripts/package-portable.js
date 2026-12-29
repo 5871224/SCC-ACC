@@ -1,73 +1,47 @@
-const fs = require("fs/promises");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 
-const rootDir = path.resolve(__dirname, "..");
-const outputDir = path.join(rootDir, "outputs", "ctbc-portable");
+if (process.platform !== "win32" || process.arch !== "x64") {
+  throw new Error("Build on Windows x64 with 64-bit Node.js.");
+}
 
-const filesToCopy = [
-  ".env.example",
-  "package.json",
-  "package-lock.json",
-  "run_ctbc_download.bat",
+const root = path.resolve(__dirname, "..");
+const outputs = path.join(root, "outputs");
+const name = "SCC-ACC-portable";
+const files = [
+  ".env.example", "README.md", "package.json", "package-lock.json",
+  "中信網銀.bat", "已結算餘額明細.bat",
+  "scripts/shopline_payment_center_export.js",
+  "scripts/shopline_payment_center_import.js",
+  "scripts/check-date-gap.js",
+  ...fs.readdirSync(path.join(root, "src")).filter(file => file.endsWith(".js")).map(file => "src/" + file),
+  "node_modules",
 ];
 
-const dirsToCopy = ["src", "node_modules"];
-
-async function copyIfExists(source, destination) {
-  try {
-    await fs.access(source);
-  } catch {
-    return false;
+fs.mkdirSync(outputs, { recursive: true });
+const stage = fs.mkdtempSync(path.join(outputs, "build-"));
+try {
+  const folder = path.join(stage, name);
+  for (const file of files) {
+    fs.cpSync(path.join(root, file), path.join(folder, file), { recursive: true });
   }
+  const node = path.join(folder, "runtime", "node.exe");
+  fs.mkdirSync(path.dirname(node));
+  fs.copyFileSync(process.execPath, node);
+  const options = { cwd: folder, stdio: "inherit", windowsHide: true };
+  execFileSync(node, ["scripts/check-date-gap.js"], options);
+  execFileSync(node, ["-e", "require('./src/browser'); require('./scripts/shopline_payment_center_import')"], options);
 
-  await fs.cp(source, destination, { recursive: true, force: true });
-  return true;
+  const zip = name + ".zip";
+  // Force UTF-8 so Chinese launcher names survive extraction on other systems.
+  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory('${name}', '${zip}', 'Fastest', $true, [Text.Encoding]::UTF8)
+  `], { ...options, cwd: stage });
+  fs.renameSync(path.join(stage, zip), path.join(outputs, zip));
+  console.log(path.join(outputs, zip));
+} finally {
+  fs.rmSync(stage, { recursive: true, force: true });
 }
-
-async function main() {
-  await fs.rm(outputDir, { recursive: true, force: true });
-  await fs.mkdir(outputDir, { recursive: true });
-
-  for (const fileName of filesToCopy) {
-    const source = path.join(rootDir, fileName);
-    const destination = path.join(outputDir, fileName);
-    await copyIfExists(source, destination);
-  }
-
-  for (const dirName of dirsToCopy) {
-    const source = path.join(rootDir, dirName);
-    const destination = path.join(outputDir, dirName);
-    const copied = await copyIfExists(source, destination);
-    if (!copied && dirName === "node_modules") {
-      throw new Error("node_modules was not found. Run npm install before packaging.");
-    }
-  }
-
-  const readme = [
-    "# CTBC Portable Package",
-    "",
-    "## Requirements",
-    "- Windows",
-    "- Node.js installed on the target machine",
-    "- Google Chrome installed on the target machine",
-    "",
-    "## Setup",
-    "1. Copy your `.env` file into this folder.",
-    "2. If Chrome is installed in a non-standard path, set `CTBC_CHROME_PATH` in `.env`.",
-    "3. Double-click `run_ctbc_download.bat`.",
-    "",
-    "## Notes",
-    "- The package includes `src/`, `node_modules/`, and the batch file used to start the flow.",
-    "- Secrets are not copied automatically. Put them in `.env` manually.",
-    "- If the other machine uses a different Chrome path, the `CTBC_CHROME_PATH` override avoids hard-coded paths.",
-    "",
-  ].join("\r\n");
-
-  await fs.writeFile(path.join(outputDir, "README.md"), readme, "utf8");
-  console.log(`Portable package created at ${outputDir}`);
-}
-
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});

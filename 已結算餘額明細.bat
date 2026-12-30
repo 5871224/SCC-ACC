@@ -7,7 +7,7 @@ if not exist ".env" (
   echo Missing .env file.
   echo Copy .env.example to .env and fill the SHOPLINE and SQL settings first.
   echo.
-  pause
+  if not defined SCC_ACC_BATCH pause
   exit /b 1
 )
 
@@ -19,7 +19,7 @@ if not exist "%NODE_EXE%" (
     echo Node.js was not found.
     echo Install Node.js, or use the portable package, which includes it.
     echo.
-    pause
+    if not defined SCC_ACC_BATCH pause
     exit /b 1
   )
   set "NODE_EXE=node"
@@ -36,7 +36,7 @@ if not exist "node_modules\dotenv\package.json" (
   if errorlevel 1 (
     echo.
     echo Failed to install dependencies.
-    pause
+    if not defined SCC_ACC_BATCH pause
     exit /b 1
   )
   echo.
@@ -54,5 +54,5 @@ if not "%EXIT_CODE%"=="0" (
   echo SHOPLINE payment center download + SQL import flow finished.
 )
 echo.
-pause
+if not defined SCC_ACC_BATCH pause
 exit /b %EXIT_CODE%

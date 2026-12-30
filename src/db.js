@@ -229,9 +229,6 @@ async function insertShoplineAccountDetailRows(pool, rows, env = process.env) {
         FROM ${tableName}
         WHERE 帳戶科目 = @accountSubject
           AND 日期 = CONVERT(datetime2(0), NULLIF(@entryDate, ''), 120)
-          AND ISNULL(摘要, N'') = ISNULL(@summary, N'')
-          AND ISNULL(備註, N'') = ISNULL(@remark, N'')
-          AND ISNULL(訂單編號, N'') = ISNULL(@orderNumber, N'')
           AND ISNULL(支出, 0) = @debitAmount
           AND ISNULL(存入, 0) = @creditAmount
       )

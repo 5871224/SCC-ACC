@@ -11,7 +11,7 @@ const outputs = path.join(root, "outputs");
 const name = "SCC-ACC-portable";
 const files = [
   ".env.example", "README.md", "package.json", "package-lock.json",
-  "中信網銀.bat", "已結算餘額明細.bat",
+  "一鍵匯入.bat", "中信網銀.bat", "已結算餘額明細.bat",
   "scripts/shopline_payment_center_export.js",
   "scripts/shopline_payment_center_import.js",
   "scripts/check-date-gap.js",

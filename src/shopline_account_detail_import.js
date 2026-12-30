@@ -139,9 +139,6 @@ function buildInsertStatement(tableName, isIdentity) {
         FROM ${tableName}
         WHERE \u5e33\u6236\u79d1\u76ee = @accountSubject
           AND \u65e5\u671f = CONVERT(datetime2(0), NULLIF(@entryDate, ''), 120)
-          AND ISNULL(\u6458\u8981, N'') = ISNULL(@summary, N'')
-          AND ISNULL(\u5099\u8a3b, N'') = ISNULL(@remark, N'')
-          AND ISNULL(\u8a02\u55ae\u7de8\u865f, N'') = ISNULL(@orderNumber, N'')
           AND ISNULL(\u652f\u51fa, 0) = @debitAmount
           AND ISNULL(\u5b58\u5165, 0) = @creditAmount
       )

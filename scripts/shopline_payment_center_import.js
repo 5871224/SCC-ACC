@@ -70,7 +70,7 @@ function runDownloadScript() {
   }
 }
 
-async function main() {
+async function main({ page, pool: sharedPool, write, saveReport } = {}) {
   const dryRun = process.argv.includes("--dry-run");
   const filePath = getArg("--file");
   const downloadDir = await resolveWritableDir(
@@ -80,7 +80,10 @@ async function main() {
   );
 
   let workbookPath = filePath ? path.resolve(filePath) : null;
-  if (!workbookPath) {
+  if (page) {
+    const { exportReport } = require("./shopline_payment_center_export");
+    workbookPath = await exportReport(page, downloadDir, saveReport);
+  } else if (!workbookPath) {
     console.log("Running SHOPLINE download flow first...");
     const downloadStartedAt = Date.now();
     runDownloadScript();
@@ -112,7 +115,7 @@ async function main() {
     return;
   }
 
-  const pool = await connectSql();
+  const pool = sharedPool || await connectSql();
   try {
     // Check before inserting, so the comparison uses what was in SQL before this run.
     const config = getShoplineAccountDetailConfig();
@@ -125,7 +128,8 @@ async function main() {
     );
     const gap = findShoplineGap(lastImportedDate, parsed.rows);
 
-    const insertedCount = await insertShoplineAccountDetailRows(pool, parsed.rows);
+    const insert = () => insertShoplineAccountDetailRows(pool, parsed.rows);
+    const insertedCount = await (write ? write(insert) : insert());
     console.log(
       JSON.stringify(
         {
@@ -154,7 +158,7 @@ async function main() {
       );
     }
   } finally {
-    await pool.close().catch(() => {});
+    if (!sharedPool) await pool.close().catch(() => {});
   }
 }
 

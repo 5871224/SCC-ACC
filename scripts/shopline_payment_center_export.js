@@ -361,7 +361,7 @@ async function openDownloadCenter(page, frame) {
   await page.mouse.click(1400, 30);
 }
 
-async function downloadTopItem(frame, downloadDir, page) {
+async function downloadTopItem(frame, downloadDir, page, saveReport) {
   await waitFor(async () => (await frame.getByRole("button", { name: "下載" }).count()) > 0);
   const downloadButtons = frame.getByRole("button", { name: "下載" });
   const count = await downloadButtons.count();
@@ -376,6 +376,7 @@ async function downloadTopItem(frame, downloadDir, page) {
   await downloadButtons.first().click({ force: true });
 
   const download = await downloadPromise;
+  if (saveReport) return saveReport(download, downloadDir, ".xlsx");
   if (download) {
     const suggested = download.suggestedFilename() || `shopline_payment_center_${Date.now()}`;
     targetPath = path.join(downloadDir, suggested);
@@ -451,6 +452,37 @@ async function chooseInteractionScope(page, frame, timeoutMs = 30000) {
   }, timeoutMs);
 }
 
+async function exportReport(page, downloadDir, saveReport) {
+  const paymentCenterUrl = getPaymentCenterUrl();
+  await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
+  await waitForShoplineLogin(page);
+  const frame = await getPaymentFrame(page);
+  const scope = await chooseInteractionScope(page, frame);
+
+  console.log("Opening report management...");
+  await openReportManagement(scope);
+
+  await waitFor(async () => (await scope.getByRole("button", { name: "匯出" }).count()) > 0);
+  console.log("Opening 已結算餘額收支明細 export dialog...");
+  await openSettlementReportExport(scope);
+
+  console.log("Choosing 最近一週...");
+  await chooseRecentWeek(scope);
+
+  console.log("Opening download center...");
+  await openDownloadCenter(page, scope);
+
+  await waitFor(async () => (await scope.getByRole("button", { name: "下載" }).count()) > 0);
+  console.log("Downloading top-most item...");
+  const downloadedFile = await downloadTopItem(scope, downloadDir, page, saveReport);
+  if (downloadedFile) {
+    console.log(`Downloaded file ready: ${downloadedFile}`);
+  }
+
+  console.log("SHOPLINE payment center export flow finished.");
+  return downloadedFile;
+}
+
 async function main() {
   const paymentCenterUrl = getPaymentCenterUrl();
   const downloadDir = await resolveWritableDir(
@@ -494,7 +526,7 @@ async function main() {
     await markProfileSeeded(profileDir, profileSourceDir);
   }
 
-  const context = await launchPersistentContext({ profileDir, downloadDir });
+  const { context, close } = await launchPersistentContext({ profileDir, downloadDir });
   try {
     const existingPages = context.pages();
     const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
@@ -507,34 +539,9 @@ async function main() {
       }
     }
 
-    await page.goto(paymentCenterUrl, { waitUntil: "domcontentloaded" });
-    await waitForShoplineLogin(page);
-    const frame = await getPaymentFrame(page);
-    const scope = await chooseInteractionScope(page, frame);
-
-    console.log("Opening report management...");
-    await openReportManagement(scope);
-
-    await waitFor(async () => (await scope.getByRole("button", { name: "匯出" }).count()) > 0);
-    console.log("Opening 已結算餘額收支明細 export dialog...");
-    await openSettlementReportExport(scope);
-
-    console.log("Choosing 最近一週...");
-    await chooseRecentWeek(scope);
-
-    console.log("Opening download center...");
-    await openDownloadCenter(page, scope);
-
-    await waitFor(async () => (await scope.getByRole("button", { name: "下載" }).count()) > 0);
-    console.log("Downloading top-most item...");
-    const downloadedFile = await downloadTopItem(scope, downloadDir, page);
-    if (downloadedFile) {
-      console.log(`Downloaded file ready: ${downloadedFile}`);
-    }
-
-    console.log("SHOPLINE payment center export flow finished.");
+    return await exportReport(page, downloadDir);
   } finally {
-    await context.close().catch(() => {});
+    await close();
   }
 }
 
@@ -546,5 +553,6 @@ if (require.main === module) {
 }
 
 module.exports = {
+  exportReport,
   main,
 };

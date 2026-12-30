@@ -51,13 +51,16 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
 
   const cdpPort = Number(process.env.CTBC_CHROME_CDP_PORT || 9222);
   const resolvedProfileDir = path.resolve(profileDir);
-  const resolvedDownloadDir = path.resolve(downloadDir);
 
-  spawn(
+
+  const child = spawn(
     chromePath,
     [
       `--user-data-dir=${resolvedProfileDir}`,
       `--remote-debugging-port=${cdpPort}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-mode",
       "--start-maximized",
       "--new-window",
       "about:blank",
@@ -67,7 +70,8 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
       stdio: "ignore",
       windowsHide: false,
     }
-  ).unref();
+  );
+  child.unref();
 
   const wsEndpoint = await waitForCdp(cdpPort);
   const browser = await chromium.connectOverCDP(wsEndpoint);
@@ -77,13 +81,61 @@ async function launchPersistentContext({ profileDir, downloadDir }) {
     throw new Error("Connected to Chrome CDP, but no browser context was available.");
   }
 
-  const cdp = await defaultContext.newCDPSession(defaultContext.pages()[0] || (await defaultContext.newPage()));
-  await cdp.send("Browser.setDownloadBehavior", {
-    behavior: "allow",
-    downloadPath: resolvedDownloadDir,
-  });
+  if (downloadDir) {
+    const cdp = await defaultContext.newCDPSession(defaultContext.pages()[0] || (await defaultContext.newPage()));
+    await cdp.send("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: path.resolve(downloadDir),
+    });
+  } else {
+    // Parallel pages use Playwright's per-download saveAs instead of a shared destination.
+    const session = await browser.newBrowserCDPSession();
+    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+    if (!processInfo.some(p => p.type === "browser" && p.id === child.pid)) {
+      await browser.close();
+      throw new Error("Another Chrome instance is using the automation port");
+    }
+  }
 
-  return defaultContext;
+  async function close() {
+    try {
+      const session = await browser.newBrowserCDPSession();
+      const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+      if (!processInfo.some(p => p.type === "browser" && p.id === child.pid)) {
+        console.warn("Chrome was already running; skipping shutdown and cache cleanup.");
+        return;
+      }
+      await Promise.all(defaultContext.pages().map(page => page.close().catch(() => {})));
+      await session.send("Browser.close").catch(() => {});
+      for (let i = 0; i < 100 && child.exitCode === null; i++) await sleep(100);
+      if (child.exitCode === null) throw new Error("Chrome is still running");
+      await clearProfileCache(resolvedProfileDir);
+    } catch (error) {
+      console.warn("Chrome cleanup:", error.message);
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  }
+  return { context: defaultContext, close };
+}
+
+async function clearProfileCache(profile) {
+  const fs = require("node:fs/promises");
+  const work = path.resolve("work");
+  if (![path.join(work, "chrome-profile"), path.join(work, "shopline-browser-profile")].includes(profile)) return;
+  if (await fs.realpath(profile) !== profile) return;
+  for (const name of [
+    "BrowserMetrics", "optimization_guide_model_store", "component_crx_cache", "extensions_crx_cache",
+    "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Default/Cache", "Default/Code Cache",
+    "Default/GPUCache", "Default/DawnGraphiteCache", "Default/DawnWebGPUCache",
+  ]) {
+    const dir = path.join(profile, name);
+    try {
+      if (await fs.realpath(dir) === dir) await fs.rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("Cache cleanup:", error.message);
+    }
+  }
 }
 
 async function launchBrowser() {
@@ -101,7 +153,18 @@ async function newContextWithDownloads(browser, downloadDir) {
   });
 }
 
+async function saveReport(download, dir, extension) {
+  if (!download) throw new Error("No download event received for " + extension);
+  const name = path.basename(download.suggestedFilename());
+  if (path.extname(name).toLowerCase() !== extension) throw new Error("Unexpected report type: " + name);
+  const target = path.join(dir, name);
+  await download.saveAs(target);
+  return target;
+}
+
 module.exports = {
+  saveReport,
+  clearProfileCache,
   launchBrowser,
   launchPersistentContext,
   newContextWithDownloads,

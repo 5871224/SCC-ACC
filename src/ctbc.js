@@ -237,6 +237,11 @@ async function waitForPostLoginState(page, timeoutMs) {
       return;
     }
 
+    if (new URL(page.url()).pathname === "/PCMS/login") {
+      const status = await page.evaluate(() => performance.getEntriesByType("navigation")[0]?.responseStatus).catch(() => null);
+      if (status >= 500) throw new Error(`CTBC login returned HTTP ${status}.`);
+    }
+
     if (!reLoginConfirmed && (await confirmReLoginIfPresent(page))) {
       reLoginConfirmed = true;
       continue;
@@ -425,7 +430,7 @@ async function runSearch(page) {
   return waitForSearchResult(page);
 }
 
-async function downloadCsv(page, downloadDir) {
+async function downloadCsv(page, downloadDir, saveReport) {
   logStep("Clicking CTBC download button...");
   const downloadButton = page.locator("button.ibtn-download");
   const downloadPromise = page.waitForEvent("download", { timeout: 20000 }).catch(() => null);
@@ -440,6 +445,7 @@ async function downloadCsv(page, downloadDir) {
     throw new Error("No download event was captured after clicking download.");
   }
 
+  if (saveReport) return saveReport(download, downloadDir, ".csv");
   const suggestedFilename = download.suggestedFilename();
   const filename =
     suggestedFilename && path.extname(suggestedFilename)
@@ -494,6 +500,7 @@ async function downloadCtbcCsv({
   credentials,
   accountMatch,
   lastImportedDate,
+  saveReport,
   downloadDir,
 }) {
   await ensureLoggedIn(page, credentials);
@@ -508,7 +515,7 @@ async function downloadCtbcCsv({
       return null;
     }
 
-    return await downloadCsv(page, downloadDir);
+    return await downloadCsv(page, downloadDir, saveReport);
   } finally {
     await logoutIfNeeded(page).catch(() => {});
   }

@@ -98,10 +98,11 @@ async function getLastImportedDateSafely(pool, job) {
   }
 }
 
-async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
+async function runCtbcJob(page, job, downloadDir, shouldImport, pool, { write, saveReport } = {}) {
   const lastImportedDate = await getLastImportedDateSafely(pool, job);
   const downloadedFile = await downloadCtbcCsv({
     page,
+    saveReport,
     credentials: job.credentials,
     accountMatch: job.accountMatch,
     lastImportedDate,
@@ -128,8 +129,49 @@ async function runCtbcJob(page, job, downloadDir, shouldImport, pool) {
   );
 
   if (shouldImport) {
-    const result = await importTransactionsFromCsv(pool, job.accountSubject, transactions);
+    const insert = () => importTransactionsFromCsv(pool, job.accountSubject, transactions);
+    const result = await (write ? write(insert) : insert());
     console.log(JSON.stringify({ job: job.label, imported: result }, null, 2));
+  }
+}
+
+async function runBoth(downloadDir) {
+  const { saveReport } = require("./browser");
+  const { main: shopline } = require("../scripts/shopline_payment_center_import");
+  const profileDir = path.resolve(process.env.SHOPLINE_CHROME_PROFILE_DIR || "work/shopline-browser-profile");
+  const { context, close } = await launchPersistentContext({ profileDir });
+  let pool;
+  try {
+    pool = await connectSql();
+    const bankPage = context.pages()[0] || await context.newPage();
+    const shopPage = await context.newPage();
+    await bankPage.bringToFront();
+    // Only serialize inserts within this run: both flows may allocate IDs in the same table.
+    let tail = Promise.resolve();
+    function write(insert) {
+      const result = tail.then(insert);
+      tail = result.catch(() => {});
+      return result;
+    }
+    async function bank() {
+      const jobs = getConfiguredCtbcJobs(process.env);
+      if (!jobs.length) throw new Error("No CTBC jobs configured");
+      for (const job of jobs) await runCtbcJob(bankPage, job, downloadDir, true, pool, { write, saveReport });
+    }
+    const results = await Promise.allSettled([
+      bank(), shopline({ page: shopPage, pool, write, saveReport }),
+    ]);
+    for (const [i, result] of results.entries()) {
+      const failed = result.status === "rejected";
+      if (failed) {
+        console.error(result.reason);
+        process.exitCode = 1;
+      }
+      console.error(new Date().toISOString(), i ? "SHOPLINE" : "CTBC", failed ? "exit=1" : "exit=0");
+    }
+  } finally {
+    if (pool) await pool.close().catch(() => {});
+    await close();
   }
 }
 
@@ -142,6 +184,9 @@ async function main() {
     path.resolve(process.cwd(), "work", "downloads"),
     "Download"
   );
+  if (process.argv.includes("--both")) {
+    return runBoth(downloadDir);
+  }
   const profileDir = await resolveWritableDir(
     process.env.CTBC_CHROME_PROFILE_DIR,
     path.resolve(process.cwd(), "work", "chrome-profile"),
@@ -149,25 +194,25 @@ async function main() {
   );
 
   if (shouldDownload) {
-    const context = await launchPersistentContext({ profileDir, downloadDir });
-    const existingPages = context.pages();
-    const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
-    const page = blankPage || (await context.newPage());
-    await page.bringToFront();
-
-    for (const candidate of existingPages) {
-      if (candidate !== page && candidate.url() === "about:blank") {
-        await candidate.close().catch(() => {});
-      }
-    }
-
-    const jobs = getConfiguredCtbcJobs(process.env);
-    if (!jobs.length) {
-      throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
-    }
-
+    const { context, close } = await launchPersistentContext({ profileDir, downloadDir });
     let pool = null;
     try {
+      const existingPages = context.pages();
+      const blankPage = existingPages.find((candidate) => candidate.url() === "about:blank");
+      const page = blankPage || (await context.newPage());
+      await page.bringToFront();
+
+      for (const candidate of existingPages) {
+        if (candidate !== page && candidate.url() === "about:blank") {
+          await candidate.close().catch(() => {});
+        }
+      }
+
+      const jobs = getConfiguredCtbcJobs(process.env);
+      if (!jobs.length) {
+        throw new Error("No CTBC jobs were configured. Fill CTBC_* and CTBC2_* in .env.");
+      }
+
       if (shouldImport) {
         pool = await connectSql();
       }
@@ -179,6 +224,7 @@ async function main() {
       if (pool) {
         await pool.close().catch(() => {});
       }
+      await close();
     }
 
     return;
